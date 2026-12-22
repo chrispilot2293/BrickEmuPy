@@ -74,6 +74,33 @@ fun resolveBuildPython(): List<String> {
     }
 }
 
+val generatedWearResDir = layout.buildDirectory.dir("generated_wear_res")
+
+val embedWearCompanionApk by tasks.registering {
+    dependsOn(":wear:assembleRelease")
+    val wearApkFile = project(":wear").layout.buildDirectory.file("outputs/apk/release/wear-release.apk")
+    inputs.file(wearApkFile)
+    outputs.dir(generatedWearResDir)
+    doLast {
+        val outRes = generatedWearResDir.get().asFile
+        val rawDir = File(outRes, "raw").apply { mkdirs() }
+        val xmlDir = File(outRes, "xml").apply { mkdirs() }
+        val srcApk = wearApkFile.get().asFile
+        if (srcApk.exists()) {
+            srcApk.copyTo(File(rawDir, "android_wear_micro_apk.apk"), overwrite = true)
+        }
+        File(xmlDir, "android_wear_micro_apk.xml").writeText(
+            """<?xml version="1.0" encoding="utf-8"?>
+<wearableApp package="com.brickemupy.android">
+    <versionCode>3</versionCode>
+    <versionName>1.2.0</versionName>
+    <rawPathResId>android_wear_micro_apk</rawPathResId>
+</wearableApp>
+"""
+        )
+    }
+}
+
 android {
     namespace = "com.brickemupy.android"
     compileSdk = 36
@@ -82,8 +109,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -151,6 +178,7 @@ android {
     sourceSets {
         getByName("main") {
             assets.srcDir(generatedAssetsDir)
+            res.srcDir(generatedWearResDir)
         }
     }
 
@@ -158,8 +186,11 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        dex {
+            useLegacyPackaging = true
+        }
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
     }
 }
@@ -179,13 +210,18 @@ chaquopy {
 }
 
 tasks.named("preBuild") {
-    dependsOn(syncBrickEmuPython, syncBrickEmuAssets)
+    dependsOn(syncBrickEmuPython, syncBrickEmuAssets, embedWearCompanionApk)
 }
 
 tasks.configureEach {
     if (name.contains("Python", ignoreCase = true) || name.contains("Assets", ignoreCase = true)) {
         if (name != "syncBrickEmuPython" && name != "syncBrickEmuAssets") {
             dependsOn(syncBrickEmuPython, syncBrickEmuAssets)
+        }
+    }
+    if (name.contains("Resources", ignoreCase = true) || name.contains("ResValues", ignoreCase = true)) {
+        if (name != "embedWearCompanionApk") {
+            dependsOn(embedWearCompanionApk)
         }
     }
 }
@@ -200,6 +236,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.fragment:fragment-ktx:1.8.6")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -214,6 +251,9 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+    implementation("com.google.android.gms:play-services-wearable:19.0.0")
+    implementation("androidx.wear:wear-remote-interactions:1.2.0")
     implementation("com.caverock:androidsvg-aar:1.4")
 
     testImplementation("junit:junit:4.13.2")

@@ -32,7 +32,9 @@ data class AppPreferencesState(
     val importedBrickIds: Set<String> = emptySet(),
     val themeMode: String = "system",
     val useDynamicColor: Boolean = true,
-    val autoSyncClock: Boolean = true
+    val autoSyncClock: Boolean = true,
+    val fullScreenLcdMode: Boolean = false,
+    val autoSyncWearOs: Boolean = true
 ) {
     fun profileFor(gameId: String, buttonIds: List<String>): GameControlProfile {
         val saved = controlProfiles[gameId]
@@ -71,6 +73,8 @@ class SettingsStore(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val AUTO_SYNC_CLOCK = booleanPreferencesKey("auto_sync_clock")
+        val FULL_SCREEN_LCD = booleanPreferencesKey("full_screen_lcd")
+        val AUTO_SYNC_WEAR_OS = booleanPreferencesKey("auto_sync_wear_os")
     }
 
     val stateFlow: Flow<AppPreferencesState> = context.dataStore.data.map { prefs ->
@@ -108,7 +112,9 @@ class SettingsStore(private val context: Context) {
             importedBrickIds = prefs[Keys.IMPORTED_BRICK_IDS] ?: emptySet(),
             themeMode = prefs[Keys.THEME_MODE] ?: "system",
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: true,
-            autoSyncClock = prefs[Keys.AUTO_SYNC_CLOCK] ?: true
+            autoSyncClock = prefs[Keys.AUTO_SYNC_CLOCK] ?: true,
+            fullScreenLcdMode = prefs[Keys.FULL_SCREEN_LCD] ?: false,
+            autoSyncWearOs = prefs[Keys.AUTO_SYNC_WEAR_OS] ?: true
         )
     }
 
@@ -196,5 +202,13 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoSyncClock(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_SYNC_CLOCK] = enabled }
+    }
+
+    suspend fun setFullScreenLcdMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.FULL_SCREEN_LCD] = enabled }
+    }
+
+    suspend fun setAutoSyncWearOs(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_SYNC_WEAR_OS] = enabled }
     }
 }

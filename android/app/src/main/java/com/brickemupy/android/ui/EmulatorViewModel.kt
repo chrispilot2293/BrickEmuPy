@@ -25,6 +25,10 @@ import com.brickemupy.android.model.HapticStrength
 import com.brickemupy.android.model.LcdStyleConfig
 import com.brickemupy.android.renderer.BrickHandheldView
 import com.brickemupy.android.renderer.BrickSvgScene
+import com.brickemupy.android.wearsync.PairedWatchInfo
+import com.brickemupy.android.wearsync.PhoneWearSyncBus
+import com.brickemupy.android.wearsync.WearSyncManager
+import com.brickemupy.android.widget.BrickWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +67,8 @@ data class EmulatorUiState(
     val showQuickLcdSheet: Boolean = false,
     val pressedButtonIds: Set<String> = emptySet(),
     val clockSyncSupported: Boolean = false,
+    val pairedWatches: List<PairedWatchInfo> = emptyList(),
+    val isSyncingToWatch: Boolean = false,
     val prefs: AppPreferencesState = AppPreferencesState()
 ) {
     val activeControlProfile: GameControlProfile?
@@ -78,12 +84,18 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     private val repository = GameRepository(appContext)
     private val bridge = EmulatorBridge(appContext)
     private val audioEngine = AudioEngine()
+    private val wearSyncManager = WearSyncManager(appContext)
 
     private val _uiState = MutableStateFlow(EmulatorUiState())
     val uiState: StateFlow<EmulatorUiState> = _uiState.asStateFlow()
 
     private var handheldViewRef: WeakReference<BrickHandheldView>? = null
     private val activeHardwareKeys = mutableSetOf<Int>()
+    @Volatile
+    private var lastVramPersistMs: Long = 0L
+    @Volatile
+    private var latestVramBytes: ByteArray? = null
+    private var pendingWidgetLaunchGameId: String? = null
 
     private val vibrator: Vibrator? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -106,13 +118,41 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
+        // Listen for state updates synced back from paired Wear OS watches
+        viewModelScope.launch {
+            PhoneWearSyncBus.stateUpdatedFromWatch.collect { gameId ->
+                val cur = _uiState.value.activeGame
+                if (cur != null && cur.id == gameId) {
+                    val state = withContext(Dispatchers.IO) { repository.loadStateBytes(gameId) }
+                    if (state != null) {
+                        bridge.importStateBytes(state)
+                        _uiState.update { it.copy(statusMessage = "Updated live state from Wear OS watch") }
+                    }
+                }
+            }
+        }
+
+        // Listen for live sync pull requests from paired Wear OS watches
+        viewModelScope.launch {
+            PhoneWearSyncBus.watchRequestedSync.collect { nodeId ->
+                val cur = _uiState.value.activeGame ?: return@collect
+                if (cur.isPlayable) {
+                    val state = withContext(Dispatchers.IO) { bridge.exportStateBytes() }
+                    wearSyncManager.syncGameToWatches(cur, _uiState.value.prefs, repository, state, targetNodeId = nodeId)
+                }
+            }
+        }
+
         viewModelScope.launch {
             val initialPrefs = settingsStore.stateFlow.first()
             _uiState.update { it.copy(prefs = initialPrefs) }
             val catalog = repository.loadCatalog(initialPrefs)
             _uiState.update { it.copy(catalog = catalog) }
 
-            val startGame = catalog.firstOrNull { it.id == initialPrefs.lastGameId && it.isPlayable }
+            val requestedId = pendingWidgetLaunchGameId
+            pendingWidgetLaunchGameId = null
+            val startGame = (requestedId?.let { id -> catalog.firstOrNull { it.id == id && it.isPlayable } })
+                ?: catalog.firstOrNull { it.id == initialPrefs.lastGameId && it.isPlayable }
                 ?: catalog.firstOrNull { it.fileName.equals("E23PlusMarkII96in1.brick", ignoreCase = true) && it.isPlayable }
                 ?: catalog.firstOrNull { it.isPlayable }
                 ?: catalog.firstOrNull()
@@ -124,6 +164,20 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     it.copy(isLoadingGame = false, errorMessage = "No .brick game files found.")
                 }
             }
+            refreshPairedWatches()
+        }
+    }
+
+    fun openGameById(gameId: String) {
+        val match = _uiState.value.catalog.firstOrNull { it.id == gameId }
+        if (match != null) {
+            if (_uiState.value.activeGame?.id != match.id) {
+                loadGame(match)
+            } else {
+                navigateTo(AppDestination.PLAY)
+            }
+        } else {
+            pendingWidgetLaunchGameId = gameId
         }
     }
 
@@ -158,6 +212,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     fun loadGame(entry: BrickGameEntry) {
         viewModelScope.launch {
+            val prevGame = _uiState.value.activeGame
             _uiState.update {
                 it.copy(
                     destination = AppDestination.PLAY,
@@ -171,6 +226,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             }
 
             withContext(Dispatchers.IO) {
+                if (prevGame != null) {
+                    bridge.exportStateBytes()?.let { repository.saveStateBytes(prevGame.id, it) }
+                    latestVramBytes?.let { repository.saveVramSnapshot(prevGame.id, it) }
+                }
                 bridge.stopSession()
                 audioEngine.reset()
             }
@@ -179,6 +238,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             try {
                 val prepared = repository.prepareSession(entry, prefs)
                 val oldScene = _uiState.value.activeScene
+                val savedState = withContext(Dispatchers.IO) { repository.loadStateBytes(entry.id) }
 
                 _uiState.update {
                     it.copy(
@@ -196,8 +256,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 val clockSupported = withContext(Dispatchers.IO) {
                     val supported = bridge.startSession(
                         configJson = prepared.resolvedConfigJson,
-                        callbacks = createEmulatorCallbacks(),
-                        autoSyncClock = prefs.autoSyncClock
+                        callbacks = createEmulatorCallbacks(entry.id),
+                        autoSyncClock = prefs.autoSyncClock,
+                        initialStateBytes = savedState
                     )
                     bridge.setSpeed(prefs.emulationSpeed)
                     supported
@@ -229,13 +290,19 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun createEmulatorCallbacks(): EmulatorCallbacks = object : EmulatorCallbacks {
+    private fun createEmulatorCallbacks(gameId: String): EmulatorCallbacks = object : EmulatorCallbacks {
         override fun onReady() {
             // Emulation thread running
         }
 
         override fun onVram(vram: ByteArray) {
+            latestVramBytes = vram
             handheldViewRef?.get()?.updateVram(vram)
+            val now = System.currentTimeMillis()
+            if (now - lastVramPersistMs > 3000L) {
+                lastVramPersistMs = now
+                repository.saveVramSnapshot(gameId, vram)
+            }
         }
 
         override fun onAudioBatch(packedEvents: ByteArray) {
@@ -266,6 +333,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         if (nextPaused) {
             bridge.pause()
             audioEngine.reset()
+            persistActiveSnapshotAndRefreshWidgets()
         } else {
             bridge.resume()
             if (_uiState.value.prefs.autoSyncClock && _uiState.value.clockSyncSupported) {
@@ -279,6 +347,26 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             bridge.pause()
             audioEngine.reset()
         }
+        persistActiveSnapshotAndRefreshWidgets(autoSyncWatch = _uiState.value.prefs.autoSyncWearOs)
+    }
+
+    private fun persistActiveSnapshotAndRefreshWidgets(autoSyncWatch: Boolean = false) {
+        val active = _uiState.value.activeGame ?: return
+        val prefs = _uiState.value.prefs
+        viewModelScope.launch(Dispatchers.IO) {
+            val stateBytes = bridge.exportStateBytes()
+            if (stateBytes != null) {
+                repository.saveStateBytes(active.id, stateBytes)
+            }
+            latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
+            BrickWidgetProvider.refreshAllWidgets(appContext)
+            if (autoSyncWatch && active.isPlayable) {
+                val watches = wearSyncManager.queryPairedWatches()
+                if (watches.any { it.isCompanionInstalled }) {
+                    wearSyncManager.syncGameToWatches(active, prefs, repository, stateBytes)
+                }
+            }
+        }
     }
 
     fun onActivityResumed() {
@@ -288,7 +376,83 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 bridge.syncClockToAndroidNow(force = false)
             }
         }
+        refreshPairedWatches()
     }
+
+    // --- Full-Screen LCD Mode ---
+    fun toggleFullScreenLcdMode() {
+        setFullScreenLcdMode(!_uiState.value.prefs.fullScreenLcdMode)
+    }
+
+    fun setFullScreenLcdMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setFullScreenLcdMode(enabled)
+            // When expanding LCD full-width (hiding faceplate buttons), ensure overlay controls are visible
+            if (enabled && !_uiState.value.prefs.globalControls.showOverlayControls) {
+                settingsStore.updateGlobalControls(
+                    _uiState.value.prefs.globalControls.copy(showOverlayControls = true)
+                )
+            }
+        }
+    }
+
+    // --- Wear OS Companion & Sync ---
+    fun refreshPairedWatches() {
+        viewModelScope.launch {
+            val watches = wearSyncManager.queryPairedWatches()
+            _uiState.update { it.copy(pairedWatches = watches) }
+        }
+    }
+
+    fun setAutoSyncWearOs(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAutoSyncWearOs(enabled) }
+    }
+
+    fun syncActiveGameToWatch() {
+        val active = _uiState.value.activeGame ?: return
+        if (!active.isPlayable) {
+            _uiState.update { it.copy(statusMessage = "Attach a ROM first before syncing to watch") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingToWatch = true) }
+            val stateBytes = withContext(Dispatchers.IO) { bridge.exportStateBytes() }
+            if (stateBytes != null) {
+                withContext(Dispatchers.IO) { repository.saveStateBytes(active.id, stateBytes) }
+            }
+            val result = wearSyncManager.syncGameToWatches(
+                entry = active,
+                prefs = _uiState.value.prefs,
+                repo = repository,
+                liveStateBytes = stateBytes
+            )
+            val watches = wearSyncManager.queryPairedWatches()
+            _uiState.update {
+                it.copy(
+                    isSyncingToWatch = false,
+                    pairedWatches = watches,
+                    statusMessage = result.getOrElse { err -> err.message ?: "Watch sync failed" }
+                )
+            }
+        }
+    }
+
+    fun triggerRemoteWatchInstall(nodeId: String) {
+        viewModelScope.launch {
+            val ok = wearSyncManager.triggerRemoteInstallPrompt(nodeId)
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ok) {
+                        "Sent companion install request to watch"
+                    } else {
+                        "Use 'Share / Install Watch APK' to sideload directly to watch"
+                    }
+                )
+            }
+        }
+    }
+
+    fun createShareWearApkIntent() = wearSyncManager.createShareEmbeddedWearApkIntent()
 
     fun setAutoSyncClock(enabled: Boolean) {
         bridge.setAutoSyncClock(enabled)

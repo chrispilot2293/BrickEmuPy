@@ -56,7 +56,9 @@ class BrickSvgScene(
     val svgOutputXmls: Map<String, String>,
     val segments: List<LcdSegment>,
     val buttonBounds: List<FaceplateButtonBounds>,
-    val hasReflectorElement: Boolean
+    val hasReflectorElement: Boolean,
+    val lcdDisplayBounds: RectF,
+    val authenticReflectorColor: Int
 ) {
     private var cachedBodyBitmap: Bitmap? = null
     private var cachedReflectorKey: String? = null
@@ -106,6 +108,145 @@ class BrickSvgScene(
             cachedOutputBitmaps[elementId] = bmp
         }
         return cachedOutputBitmaps[elementId]
+    }
+
+    /**
+     * Renders a complete static composite Bitmap (either full device SVG UI or full-width LCD mode)
+     * with live VRAM segments and selected LCD colors. Used by Android Home Screen Widgets.
+     */
+    fun renderCompositeBitmap(
+        outWidth: Int,
+        outHeight: Int,
+        vram: ByteArray?,
+        style: com.brickemupy.android.model.LcdStyleConfig,
+        fullScreenLcd: Boolean,
+        dynamicPixelColor: Int? = null,
+        dynamicReflectorColor: Int? = null
+    ): Bitmap {
+        val safeW = outWidth.coerceIn(180, 900)
+        val safeH = outHeight.coerceIn(180, 1200)
+        val bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        val activeColor = if (style.useDynamicMaterialColor && dynamicPixelColor != null) {
+            dynamicPixelColor
+        } else {
+            style.activePixelColor.toInt()
+        }
+        val reflectorColor = if (style.useDynamicMaterialColor && dynamicReflectorColor != null) {
+            dynamicReflectorColor
+        } else if (style.useCustomReflector) {
+            style.reflectorColor.toInt()
+        } else {
+            authenticReflectorColor
+        }
+        val ghostColor = if (style.useCustomGhostColor) style.ghostPixelColor.toInt() else activeColor
+        val shadowColor = style.shadowColor.toInt()
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE }
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        canvas.save()
+        if (fullScreenLcd) {
+            val src = lcdDisplayBounds
+            val pad = min(safeW, safeH) * 0.02f
+            val scale = min((safeW - pad * 2f) / src.width().coerceAtLeast(1f), (safeH - pad * 2f) / src.height().coerceAtLeast(1f))
+            val drawW = src.width() * scale
+            val drawH = src.height() * scale
+            val left = (safeW - drawW) * 0.5f
+            val top = (safeH - drawH) * 0.5f
+
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.FILL
+                this.color = reflectorColor
+            }
+            val bgRect = RectF(left, top, left + drawW, top + drawH)
+            val radius = min(drawW, drawH) * 0.06f
+            canvas.drawRoundRect(bgRect, radius, radius, bgPaint)
+
+            canvas.translate(left - src.left * scale, top - src.top * scale)
+            canvas.scale(scale, scale)
+        } else {
+            val scale = min(safeW / viewBoxWidth.coerceAtLeast(1f), safeH / viewBoxHeight.coerceAtLeast(1f))
+            val drawW = viewBoxWidth * scale
+            val drawH = viewBoxHeight * scale
+            val left = (safeW - drawW) * 0.5f
+            val top = (safeH - drawH) * 0.5f
+            canvas.translate(left, top)
+            canvas.scale(scale, scale)
+
+            val bodyBmp = getBodyBitmap(safeW, style.useCustomReflector, reflectorColor)
+            if (bodyBmp != null && !bodyBmp.isRecycled) {
+                canvas.drawBitmap(bodyBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
+            }
+        }
+
+        val ramSize = vram?.size ?: 0
+        val ghostAlpha = (style.ghostOpacity * 255f).toInt().coerceIn(0, 120)
+        val activeAlpha = (style.pixelContrast.coerceIn(0.4f, 1.0f) * 255f).toInt().coerceIn(0, 255)
+        val shadowAlpha = (style.shadowOpacity * 255f).toInt().coerceIn(0, 255)
+
+        // Shadow pass
+        if (style.shadowEnabled && style.shadowOffset > 0.05f && shadowAlpha > 0 && ramSize > 0) {
+            canvas.save()
+            canvas.translate(style.shadowOffset, style.shadowOffset)
+            for (seg in segments) {
+                if (seg.ramByte < ramSize && ((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1) {
+                    val c = (shadowColor and 0x00FFFFFF) or (shadowAlpha shl 24)
+                    for (prim in seg.primitives) {
+                        if (prim.hasFill) {
+                            fillPaint.color = c
+                            canvas.drawPath(prim.path, fillPaint)
+                        }
+                        if (prim.hasStroke) {
+                            strokePaint.color = c
+                            strokePaint.strokeWidth = prim.strokeWidth
+                            strokePaint.strokeCap = prim.strokeCap
+                            strokePaint.strokeJoin = prim.strokeJoin
+                            canvas.drawPath(prim.path, strokePaint)
+                        }
+                    }
+                }
+            }
+            canvas.restore()
+        }
+
+        // Segments pass
+        for (seg in segments) {
+            val isOn = ramSize > 0 && seg.ramByte < ramSize &&
+                (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)
+            val colorInt = if (isOn) {
+                (activeColor and 0x00FFFFFF) or (activeAlpha shl 24)
+            } else if (ghostAlpha > 0) {
+                (ghostColor and 0x00FFFFFF) or (ghostAlpha shl 24)
+            } else {
+                continue
+            }
+            for (prim in seg.primitives) {
+                if (prim.hasFill) {
+                    fillPaint.color = colorInt
+                    canvas.drawPath(prim.path, fillPaint)
+                }
+                if (prim.hasStroke) {
+                    strokePaint.color = colorInt
+                    strokePaint.strokeWidth = prim.strokeWidth
+                    strokePaint.strokeCap = prim.strokeCap
+                    strokePaint.strokeJoin = prim.strokeJoin
+                    canvas.drawPath(prim.path, strokePaint)
+                }
+            }
+        }
+
+        if (!fullScreenLcd) {
+            val overlayBmp = getOverlayBitmap(safeW)
+            if (overlayBmp != null && !overlayBmp.isRecycled) {
+                canvas.drawBitmap(overlayBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
+            }
+        }
+
+        canvas.restore()
+        return bmp
     }
 
     fun recycle() {
@@ -190,6 +331,9 @@ class BrickSvgScene(
             var viewBoxW = 1000f
             var viewBoxH = 1500f
             var hasReflector = false
+            var authenticReflectorColor = 0xFFB8C4A8.toInt()
+            val reflectorBounds = RectF()
+            val allSegmentsBounds = RectF()
 
             val segments = mutableListOf<LcdSegment>()
             val buttonRects = mutableMapOf<String, RectF>()
@@ -202,6 +346,7 @@ class BrickSvgScene(
 
             var activeButtonDepth = -1
             var activeButtonId: String? = null
+            var activeReflectorDepth = -1
 
             // XML reconstruction for body / overlay / svg_output
             val bodyBuilder = StringBuilder(xml.length)
@@ -249,6 +394,13 @@ class BrickSvgScene(
 
                         if (id == "reflector") {
                             hasReflector = true
+                            if (activeReflectorDepth == -1) activeReflectorDepth = depth
+                            attrs["fill"]?.let { fillHex ->
+                                if (fillHex.startsWith("#")) {
+                                    runCatching { android.graphics.Color.parseColor(fillHex) }
+                                        .getOrNull()?.let { authenticReflectorColor = it }
+                                }
+                            }
                         }
 
                         // Compute cumulative transform matrix
@@ -299,12 +451,24 @@ class BrickSvgScene(
                             activeButtonId = id
                         }
 
-                        // Extract geometric primitives if inside a segment or button
-                        val needsGeometry = (activeSegmentDepth != -1) || (activeButtonDepth != -1)
+                        // Extract geometric primitives if inside a segment, button, or reflector
+                        val needsGeometry = (activeSegmentDepth != -1) || (activeButtonDepth != -1) || (activeReflectorDepth != -1)
                         if (needsGeometry && tagName in SHAPE_TAGS) {
                             val path = buildShapePath(tagName, attrs, localMat)
                             if (path != null) {
+                                if (activeReflectorDepth != -1) {
+                                    val r = RectF()
+                                    path.computeBounds(r, true)
+                                    if (!r.isEmpty) {
+                                        if (reflectorBounds.isEmpty) reflectorBounds.set(r) else reflectorBounds.union(r)
+                                    }
+                                }
                                 if (activeSegmentDepth != -1) {
+                                    val sr = RectF()
+                                    path.computeBounds(sr, true)
+                                    if (!sr.isEmpty) {
+                                        if (allSegmentsBounds.isEmpty) allSegmentsBounds.set(sr) else allSegmentsBounds.union(sr)
+                                    }
                                     val strokeAttr = attrs["stroke"]
                                     val hasStroke = !strokeAttr.isNullOrBlank() && strokeAttr != "none"
                                     val fillAttr = attrs["fill"]
@@ -423,6 +587,10 @@ class BrickSvgScene(
                             activeButtonId = null
                         }
 
+                        if (depth == activeReflectorDepth) {
+                            activeReflectorDepth = -1
+                        }
+
                         if (depth == skipBodyDepth) {
                             skipBodyDepth = -1
                         }
@@ -450,6 +618,28 @@ class BrickSvgScene(
                 FaceplateButtonBounds(id, rect)
             }
 
+            // Determine clean LCD display bounding box for Full-Screen LCD Mode
+            val lcdBounds = when {
+                !reflectorBounds.isEmpty -> {
+                    val merged = RectF(reflectorBounds)
+                    if (!allSegmentsBounds.isEmpty) {
+                        merged.union(allSegmentsBounds)
+                    }
+                    merged
+                }
+                !allSegmentsBounds.isEmpty -> {
+                    val padX = allSegmentsBounds.width() * 0.045f
+                    val padY = allSegmentsBounds.height() * 0.045f
+                    RectF(
+                        (allSegmentsBounds.left - padX).coerceAtLeast(0f),
+                        (allSegmentsBounds.top - padY).coerceAtLeast(0f),
+                        (allSegmentsBounds.right + padX).coerceAtMost(viewBoxW),
+                        (allSegmentsBounds.bottom + padY).coerceAtMost(viewBoxH)
+                    )
+                }
+                else -> RectF(0f, 0f, viewBoxW, viewBoxH)
+            }
+
             return BrickSvgScene(
                 viewBoxWidth = viewBoxW,
                 viewBoxHeight = viewBoxH,
@@ -459,7 +649,9 @@ class BrickSvgScene(
                 svgOutputXmls = outputXmls,
                 segments = segments,
                 buttonBounds = btnBoundsList,
-                hasReflectorElement = hasReflector
+                hasReflectorElement = hasReflector,
+                lcdDisplayBounds = lcdBounds,
+                authenticReflectorColor = authenticReflectorColor
             )
         }
 

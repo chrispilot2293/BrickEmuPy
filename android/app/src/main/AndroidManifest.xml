@@ -13,6 +13,12 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.BrickEmuPy">
+
+        <!-- Embedded signed Wear OS companion micro-APK for automatic paired-watch packaging -->
+        <meta-data
+            android:name="com.google.android.wearable.beta.app"
+            android:resource="@xml/android_wear_micro_apk" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
@@ -33,6 +39,56 @@
                 <data android:pathPattern=".*\\.brick" />
             </intent-filter>
         </activity>
+
+        <!-- Home Screen Widget Selector Activity (shows currently loaded ROMs) -->
+        <activity
+            android:name=".widget.BrickWidgetConfigActivity"
+            android:exported="true"
+            android:label="Select BrickEmuPy Handheld">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <!-- Home Screen Handheld Widget Provider (full device SVG UI + live LCD + quick buttons) -->
+        <receiver
+            android:name=".widget.BrickWidgetProvider"
+            android:exported="true"
+            android:label="BrickEmuPy Handheld">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.brickemupy.android.widget.ACTION_WIDGET_BUTTON" />
+                <action android:name="com.brickemupy.android.widget.ACTION_WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/brick_appwidget_info" />
+        </receiver>
+
+        <!-- Wearable Data Layer listener receiving state updates & sync requests from paired Wear OS watches -->
+        <service
+            android:name=".wearsync.PhoneWearListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.CHANNEL_EVENT" />
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data
+                    android:host="*"
+                    android:pathPrefix="/brickemupy"
+                    android:scheme="wear" />
+            </intent-filter>
+        </service>
+
+        <!-- FileProvider for beaming/installing the embedded signed Wear OS companion APK -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

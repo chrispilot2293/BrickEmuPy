@@ -11,6 +11,7 @@ import com.brickemupy.android.model.GameNameFormatter
 import com.brickemupy.android.renderer.BrickSvgScene
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -21,8 +22,11 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 data class PreparedGameSession(
     val entry: BrickGameEntry,
@@ -32,17 +36,20 @@ data class PreparedGameSession(
 
 /**
  * Discovers bundled BrickEmuPy games, SAF system-folder games, and user-imported .brick / ROM files.
- * Handles case-insensitive asset resolution (e.g. Apollo2in1.bin -> apollo2in1.bin) and EEPROM save paths.
+ * Handles case-insensitive asset resolution (e.g. Apollo2in1.bin -> apollo2in1.bin), EEPROM saves,
+ * live state & VRAM snapshots (for Home Screen Widgets), and Wear OS sync bundles.
  */
 class GameRepository(private val context: Context) {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val bundledAssetsDir = "bricks"
     private val importedDir: File get() = File(context.filesDir, "imported_games").apply { mkdirs() }
     private val userRomsDir: File get() = File(context.filesDir, "user_roms").apply { mkdirs() }
     private val extractedRomsDir: File get() = File(context.cacheDir, "extracted_roms").apply { mkdirs() }
     private val savesDir: File get() = File(context.filesDir, "saves").apply { mkdirs() }
+    private val statesDir: File get() = File(context.filesDir, "states").apply { mkdirs() }
+    private val vramDir: File get() = File(context.filesDir, "vram_snapshots").apply { mkdirs() }
 
     private var cachedBundledFileMap: Map<String, String>? = null
 
@@ -445,6 +452,100 @@ class GameRepository(private val context: Context) {
     private fun copyStreamToFile(input: InputStream, dest: File) {
         dest.parentFile?.mkdirs()
         dest.outputStream().use { out -> input.copyTo(out) }
+    }
+
+    private fun safeId(gameId: String): String = gameId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+
+    fun eepromFileFor(gameId: String): File = File(savesDir, "${safeId(gameId)}_eeprom.bin")
+
+    fun saveStateBytes(gameId: String, bytes: ByteArray) {
+        runCatching {
+            val f = File(statesDir, "${safeId(gameId)}.state")
+            f.writeBytes(bytes)
+        }
+    }
+
+    fun loadStateBytes(gameId: String): ByteArray? {
+        val f = File(statesDir, "${safeId(gameId)}.state")
+        return if (f.exists() && f.length() > 0L) runCatching { f.readBytes() }.getOrNull() else null
+    }
+
+    fun saveVramSnapshot(gameId: String, vram: ByteArray) {
+        runCatching {
+            val f = File(vramDir, "${safeId(gameId)}.vram")
+            f.writeBytes(vram)
+        }
+    }
+
+    fun loadVramSnapshot(gameId: String): ByteArray? {
+        val f = File(vramDir, "${safeId(gameId)}.vram")
+        return if (f.exists() && f.length() > 0L) runCatching { f.readBytes() }.getOrNull() else null
+    }
+
+    /**
+     * Packages a complete self-contained ZIP bundle (config, SVG faceplate, ROMs, EEPROM, live CPU state,
+     * and LCD style settings) for streaming over Wear OS ChannelClient to paired watches.
+     */
+    suspend fun buildWearSyncBundle(
+        entry: BrickGameEntry,
+        prefs: AppPreferencesState,
+        liveStateBytes: ByteArray?
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val safMap = listSafFiles(prefs.systemFolderUri)
+        val rawObj = entry.rawConfigJson
+            ?: throw IllegalStateException("Game configuration missing")
+        val svgText = readTextResource(entry.facePathRaw, safMap)
+            ?: throw IllegalStateException("SVG faceplate missing")
+        val romPath = entry.romPathRaw?.let {
+            resolveBinaryToFilePath(it, prefs.romOverrides[entry.id], safMap)
+        }
+        val sromPath = entry.soundRomPathRaw?.let {
+            resolveBinaryToFilePath(it, prefs.soundRomOverrides[entry.id], safMap)
+        }
+
+        val stateBytes = liveStateBytes ?: loadStateBytes(entry.id)
+        val eepromFile = eepromFileFor(entry.id)
+
+        val manifestJson = buildJsonObject {
+            put("id", JsonPrimitive(entry.id))
+            put("fileName", JsonPrimitive(entry.fileName))
+            put("displayName", JsonPrimitive(entry.displayName))
+            put("core", JsonPrimitive(entry.core))
+            put("hasRom", JsonPrimitive(romPath != null))
+            put("hasSoundRom", JsonPrimitive(sromPath != null))
+            put("hasState", JsonPrimitive(stateBytes != null))
+            put("hasEeprom", JsonPrimitive(eepromFile.exists()))
+            put("fullScreenLcd", JsonPrimitive(prefs.fullScreenLcdMode))
+            put("lcdStyleJson", JsonPrimitive(json.encodeToString(prefs.lcdStyle)))
+            put("syncedAtMs", JsonPrimitive(System.currentTimeMillis()))
+        }.toString()
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            fun addEntry(name: String, data: ByteArray) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(data)
+                zos.closeEntry()
+            }
+            addEntry("manifest.json", manifestJson.toByteArray(Charsets.UTF_8))
+            addEntry("game.brick", rawObj.toString().toByteArray(Charsets.UTF_8))
+            addEntry("faceplate.svg", svgText.toByteArray(Charsets.UTF_8))
+            if (romPath != null) {
+                val rf = File(romPath)
+                if (rf.exists()) addEntry("rom.bin", rf.readBytes())
+            }
+            if (sromPath != null) {
+                val sf = File(sromPath)
+                if (sf.exists()) addEntry("sound.srom", sf.readBytes())
+            }
+            if (stateBytes != null && stateBytes.isNotEmpty()) {
+                addEntry("state.bin", stateBytes)
+            }
+            if (eepromFile.exists() && eepromFile.length() > 0L) {
+                addEntry("eeprom.bin", eepromFile.readBytes())
+            }
+        }
+        baos.toByteArray()
     }
 }
 

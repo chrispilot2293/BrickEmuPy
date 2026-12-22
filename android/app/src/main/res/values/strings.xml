@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">BrickEmuPy</string>
+    <string name="widget_description">Place your favorite BrickEmuPy handheld on the home screen with its full device SVG UI and live LCD.</string>
+    <string name="widget_device_cd">Emulated handheld device screen</string>
 </resources>

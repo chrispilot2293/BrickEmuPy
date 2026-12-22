@@ -75,6 +75,32 @@ try {
         $env:BRICKEMU_BUILD_PYTHON = "py -3.12"
     }
 
+    # Python 3.10 for Wear OS companion (:wear supports armeabi-v7a + arm64-v8a)
+    $python310 = $null
+    $py310Candidates = @(
+        "$env:LOCALAPPDATA\Programs\Python\Python310\python.exe",
+        "C:\Python310\python.exe",
+        "C:\Program Files\Python310\python.exe"
+    )
+    foreach ($p in $py310Candidates) {
+        if (Test-Path $p) { $python310 = $p; break }
+    }
+    if (-not $python310) {
+        Write-Step "Installing Python 3.10 (required by Wear OS Chaquopy 32-bit + 64-bit build)"
+        winget install --id Python.Python.3.10 --exact --silent --accept-package-agreements --accept-source-agreements
+        Refresh-Path
+        foreach ($p in $py310Candidates) {
+            if (Test-Path $p) { $python310 = $p; break }
+        }
+    }
+    if ($python310) {
+        Write-Host "[OK] Python 3.10 found: $python310" -ForegroundColor Green
+        $env:BRICKEMU_WEAR_BUILD_PYTHON = $python310
+    } else {
+        Write-Host "[WARN] Explicit Python310 path not found; falling back to 'py -3.10'" -ForegroundColor Yellow
+        $env:BRICKEMU_WEAR_BUILD_PYTHON = "py -3.10"
+    }
+
     # 2. Ensure Android SDK + cmdline-tools + platforms/android-36 + build-tools/35.0.0
     $SdkRoot = $env:ANDROID_HOME
     if (-not $SdkRoot) { $SdkRoot = $env:ANDROID_SDK_ROOT }
@@ -138,11 +164,11 @@ try {
             -dname "CN=BrickEmuPy Android, OU=OpenSource, O=BrickEmuPy, L=Local, ST=CA, C=US"
     }
 
-    # 5. Build and sign Release APK
-    Write-Step "Building & Signing BrickEmuPy Android Release APK"
+    # 5. Build and sign Wear OS + Phone Release APKs (Wear APK is also embedded in Phone APK)
+    Write-Step "Building & Signing BrickEmuPy Wear OS and Phone Release APKs"
     Push-Location $AndroidDir
     try {
-        & .\gradlew.bat assembleRelease --stacktrace
+        & .\gradlew.bat :wear:assembleRelease :app:assembleRelease --stacktrace
         if ($LASTEXITCODE -ne 0) {
             throw "Gradle build failed with exit code $LASTEXITCODE"
         }
@@ -150,23 +176,31 @@ try {
         Pop-Location
     }
 
-    $BuiltApk = Join-Path $AndroidDir "app\build\outputs\apk\release\app-release.apk"
-    if (-not (Test-Path $BuiltApk)) {
-        throw "Expected APK not found at $BuiltApk"
+    $BuiltPhoneApk = Join-Path $AndroidDir "app\build\outputs\apk\release\app-release.apk"
+    $BuiltWearApk  = Join-Path $AndroidDir "wear\build\outputs\apk\release\wear-release.apk"
+    if (-not (Test-Path $BuiltPhoneApk)) {
+        throw "Expected Phone APK not found at $BuiltPhoneApk"
+    }
+    if (-not (Test-Path $BuiltWearApk)) {
+        throw "Expected Wear OS APK not found at $BuiltWearApk"
     }
 
-    $FinalApk = Join-Path $AndroidDir "BrickEmuPy-Android-signed.apk"
-    Copy-Item -Path $BuiltApk -Destination $FinalApk -Force
+    $FinalPhoneApk = Join-Path $AndroidDir "BrickEmuPy-Android-signed.apk"
+    $FinalWearApk  = Join-Path $AndroidDir "BrickEmuPy-WearOS-signed.apk"
+    Copy-Item -Path $BuiltPhoneApk -Destination $FinalPhoneApk -Force
+    Copy-Item -Path $BuiltWearApk  -Destination $FinalWearApk  -Force
 
-    # Verify APK signature with apksigner
+    # Verify APK signatures with apksigner
     $ApkSigner = Join-Path $SdkRoot "build-tools\35.0.0\apksigner.bat"
     if (Test-Path $ApkSigner) {
-        Write-Step "Verifying APK Signature"
-        & $ApkSigner verify --verbose $FinalApk
+        Write-Step "Verifying Phone & Wear OS APK Signatures"
+        & $ApkSigner verify --verbose $FinalPhoneApk
+        & $ApkSigner verify --verbose $FinalWearApk
     }
 
     Write-Step "BUILD SUCCEEDED!"
-    Write-Host "Signed APK ready to install: $FinalApk" -ForegroundColor Green
+    Write-Host "Signed Phone APK (with embedded Wear companion): $FinalPhoneApk" -ForegroundColor Green
+    Write-Host "Signed Wear OS APK (standalone watch install):   $FinalWearApk" -ForegroundColor Green
     Write-Host "Full build log: $LogFile" -ForegroundColor Green
 }
 catch {

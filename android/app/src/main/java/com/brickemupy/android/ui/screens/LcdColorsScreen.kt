@@ -336,6 +336,13 @@ fun LcdColorsScreen(
                     Spacer(Modifier.height(10.dp))
 
                     SettingToggleRow(
+                        title = "Full-Screen LCD Mode",
+                        subtitle = "Expand the LCD display to fill the screen width without the device casing",
+                        checked = uiState.prefs.fullScreenLcdMode,
+                        onCheckedChange = { checked -> viewModel.setFullScreenLcdMode(checked) }
+                    )
+
+                    SettingToggleRow(
                         title = "Custom LCD Backlight Tint",
                         subtitle = "Tint the faceplate reflector with your chosen backlight color",
                         checked = style.useCustomReflector,

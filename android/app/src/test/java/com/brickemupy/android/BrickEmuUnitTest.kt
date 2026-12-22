@@ -95,4 +95,16 @@ class BrickEmuUnitTest {
             abs(measuredHz - targetHz) < 25.0
         )
     }
+
+    @Test
+    fun lcdStyleConfig_jsonRoundTripPreservesPaletteForWearSync() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val original = LcdColorPresets.byId("indiglo_cyan").toConfig()
+        val encoded = json.encodeToString(com.brickemupy.android.model.LcdStyleConfig.serializer(), original)
+        val decoded = json.decodeFromString(com.brickemupy.android.model.LcdStyleConfig.serializer(), encoded)
+        assertEquals(original.presetId, decoded.presetId)
+        assertEquals(original.activePixelColor, decoded.activePixelColor)
+        assertEquals(original.reflectorColor, decoded.reflectorColor)
+        assertEquals(original.useCustomReflector, decoded.useCustomReflector)
+    }
 }

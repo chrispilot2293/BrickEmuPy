@@ -24,12 +24,19 @@ class EmulatorBridge(private val context: Context) {
     fun startSession(
         configJson: String,
         callbacks: EmulatorCallbacks,
-        autoSyncClock: Boolean = true
+        autoSyncClock: Boolean = true,
+        initialStateBytes: ByteArray? = null
     ): Boolean {
         stopSession()
         val py = ensurePython()
         val module = py.getModule("android_emulator")
-        val session = module.callAttr("create_session", configJson, callbacks, autoSyncClock)
+        val session = module.callAttr(
+            "create_session",
+            configJson,
+            callbacks,
+            autoSyncClock,
+            initialStateBytes
+        )
         activeSession.set(session)
         session.callAttr("start")
         return runCatching { session.callAttr("is_clock_sync_supported").toBoolean() }.getOrDefault(false)
@@ -73,7 +80,7 @@ class EmulatorBridge(private val context: Context) {
     fun syncClockToAndroidNow(force: Boolean = true) {
         val session = activeSession.get() ?: return
         val cal = Calendar.getInstance()
-        val month = cal.get(Calendar.MONTH) + 1 // Calendar.MONTH is 0-based
+        val month = cal.get(Calendar.MONTH) + 1
         val day = cal.get(Calendar.DAY_OF_MONTH)
         val hour24 = cal.get(Calendar.HOUR_OF_DAY)
         val minute = cal.get(Calendar.MINUTE)
@@ -81,5 +88,44 @@ class EmulatorBridge(private val context: Context) {
         runCatching {
             session.callAttr("sync_clock_now", month, day, hour24, minute, second, force)
         }
+    }
+
+    fun exportStateBytes(): ByteArray? {
+        val session = activeSession.get() ?: return null
+        return runCatching {
+            val res = session.callAttr("export_state_bytes")
+            res?.toJava(ByteArray::class.java)
+        }.getOrNull()
+    }
+
+    fun importStateBytes(stateBytes: ByteArray) {
+        val session = activeSession.get() ?: return
+        runCatching { session.callAttr("import_state_bytes", stateBytes) }
+    }
+
+    /**
+     * Runs a fast headless step for Home Screen Widgets, returning (vramBytes, newStateBytes).
+     */
+    fun runHeadlessSnapshot(
+        configJson: String,
+        stateBytes: ByteArray? = null,
+        pressButton: String = "",
+        stepMs: Int = 180
+    ): Pair<ByteArray, ByteArray>? {
+        return runCatching {
+            val py = ensurePython()
+            val module = py.getModule("android_emulator")
+            val tuple = module.callAttr(
+                "run_headless_snapshot",
+                configJson,
+                stateBytes,
+                pressButton,
+                stepMs
+            )
+            val list = tuple.asList()
+            val vram = list[0].toJava(ByteArray::class.java)
+            val state = list[1].toJava(ByteArray::class.java)
+            vram to state
+        }.getOrNull()
     }
 }

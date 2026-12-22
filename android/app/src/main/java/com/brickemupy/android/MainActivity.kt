@@ -37,6 +37,7 @@ import com.brickemupy.android.ui.screens.LcdColorsScreen
 import com.brickemupy.android.ui.screens.LibraryScreen
 import com.brickemupy.android.ui.screens.PlayScreen
 import com.brickemupy.android.ui.theme.BrickEmuExpressiveTheme
+import com.brickemupy.android.widget.BrickWidgetProvider
 
 class MainActivity : ComponentActivity() {
 
@@ -105,6 +106,12 @@ class MainActivity : ComponentActivity() {
                     onPickRomForGame = { entry, isSound ->
                         pendingRomTarget = entry to isSound
                         pickRomLauncher.launch(arrayOf("*/*"))
+                    },
+                    onShareWearApk = {
+                        val shareIntent = viewModel.createShareWearApkIntent()
+                        if (shareIntent != null) {
+                            startActivity(Intent.createChooser(shareIntent, "Install / Send Wear OS Companion APK"))
+                        }
                     }
                 )
             }
@@ -117,6 +124,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleViewIntent(intent: Intent?) {
+        val widgetGameId = intent?.getStringExtra(BrickWidgetProvider.EXTRA_LAUNCH_GAME_ID)
+        if (!widgetGameId.isNullOrBlank()) {
+            viewModel.openGameById(widgetGameId)
+        }
         if (intent?.action == Intent.ACTION_VIEW) {
             intent.data?.let { uri ->
                 viewModel.onImportSystemDocument(uri)
@@ -147,7 +158,8 @@ private fun BrickEmuRootScaffold(
     viewModel: EmulatorViewModel,
     onOpenDocumentPicker: () -> Unit,
     onOpenFolderPicker: () -> Unit,
-    onPickRomForGame: (BrickGameEntry, Boolean) -> Unit
+    onPickRomForGame: (BrickGameEntry, Boolean) -> Unit,
+    onShareWearApk: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -220,7 +232,8 @@ private fun BrickEmuRootScaffold(
                 )
                 AppDestination.CONTROLS -> ControlsScreen(
                     uiState = uiState,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    onShareWearApk = onShareWearApk
                 )
             }
         }

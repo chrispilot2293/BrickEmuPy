@@ -22,10 +22,14 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Watch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,6 +72,7 @@ import kotlin.math.roundToInt
 fun ControlsScreen(
     uiState: EmulatorUiState,
     viewModel: EmulatorViewModel,
+    onShareWearApk: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
@@ -342,6 +347,115 @@ fun ControlsScreen(
                                 "Sync Clock Now (Unsupported on Active Core)"
                             }
                         )
+                    }
+                }
+            }
+        }
+
+        // Wear OS Companion & Watch Sync Card
+        item {
+            Card(
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Watch,
+                                contentDescription = null,
+                                tint = cs.primary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Wear OS Watch Companion", style = MaterialTheme.typography.titleMedium)
+                        }
+                        IconButton(onClick = { viewModel.refreshPairedWatches() }) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh paired watches")
+                        }
+                    }
+
+                    if (uiState.pairedWatches.isEmpty()) {
+                        Text(
+                            text = "No paired Wear OS watch detected right now. Connect your watch via Bluetooth/Wear OS app, or install the embedded signed Watch APK directly.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant
+                        )
+                    } else {
+                        uiState.pairedWatches.forEach { watch ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(watch.displayName, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = if (watch.isCompanionInstalled) {
+                                                "Companion installed • Ready to sync"
+                                            } else {
+                                                "Connected • Watch app not yet installed"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (watch.isCompanionInstalled) cs.primary else cs.secondary
+                                        )
+                                    }
+                                    if (!watch.isCompanionInstalled) {
+                                        FilledTonalButton(
+                                            onClick = { viewModel.triggerRemoteWatchInstall(watch.nodeId) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Prompt Install")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                    SettingToggleRow(
+                        title = "Auto-Sync ROM & Live State to Watch",
+                        subtitle = "Automatically sends active ROM, EEPROM, LCD colors, and state to connected watches on pause",
+                        checked = uiState.prefs.autoSyncWearOs,
+                        onCheckedChange = { viewModel.setAutoSyncWearOs(it) }
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { viewModel.syncActiveGameToWatch() },
+                        enabled = uiState.activeGame != null && !uiState.isSyncingToWatch,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (uiState.isSyncingToWatch) "Syncing ROM & State…" else "Sync Active ROM & State to Watch"
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onShareWearApk,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Install / Share Embedded Watch APK")
                     }
                 }
             }

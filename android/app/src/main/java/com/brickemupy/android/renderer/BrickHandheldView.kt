@@ -49,6 +49,15 @@ class BrickHandheldView(context: Context) : View(context) {
             invalidate()
         }
 
+    var fullScreenLcdMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                resetViewport()
+                invalidate()
+            }
+        }
+
     var onButtonPressed: ((String) -> Unit)? = null
     var onButtonReleased: ((String) -> Unit)? = null
 
@@ -69,10 +78,16 @@ class BrickHandheldView(context: Context) : View(context) {
     private val sceneMatrix = Matrix()
     private val inverseMatrix = Matrix()
     private val dstRect = RectF()
+    private val lcdBgRect = RectF()
     private val tempPoint = FloatArray(2)
     private val expandedHitRect = RectF()
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val lcdBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val lcdBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
     private val segFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val segStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val hitboxStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -134,21 +149,46 @@ class BrickHandheldView(context: Context) : View(context) {
     private fun computeSceneMatrix(s: BrickSvgScene) {
         val vw = width.toFloat().coerceAtLeast(1f)
         val vh = height.toFloat().coerceAtLeast(1f)
-        val pad = min(vw, vh) * 0.025f
-        val availW = (vw - pad * 2f).coerceAtLeast(1f)
-        val availH = (vh - pad * 2f).coerceAtLeast(1f)
-
-        val fitScale = min(availW / s.viewBoxWidth, availH / s.viewBoxHeight)
-        val totalScale = fitScale * userScale
-        val drawW = s.viewBoxWidth * totalScale
-        val drawH = s.viewBoxHeight * totalScale
-
-        val left = (vw - drawW) * 0.5f + userPanX
-        val top = (vh - drawH) * 0.5f + userPanY
 
         sceneMatrix.reset()
-        sceneMatrix.postScale(totalScale, totalScale)
-        sceneMatrix.postTranslate(left, top)
+        if (fullScreenLcdMode) {
+            val lcd = s.lcdDisplayBounds
+            val srcW = lcd.width().coerceAtLeast(1f)
+            val srcH = lcd.height().coerceAtLeast(1f)
+            val padX = vw * 0.015f
+            val padY = vh * 0.015f
+            val availW = (vw - padX * 2f).coerceAtLeast(1f)
+            val availH = (vh - padY * 2f).coerceAtLeast(1f)
+
+            // Expand LCD display to fill the full screen width (bounded safely by height)
+            val fitScale = min(availW / srcW, availH / srcH)
+            val totalScale = fitScale * userScale
+            val drawW = srcW * totalScale
+            val drawH = srcH * totalScale
+
+            val left = (vw - drawW) * 0.5f + userPanX
+            val top = (vh - drawH) * 0.5f + userPanY
+
+            lcdBgRect.set(left, top, left + drawW, top + drawH)
+            sceneMatrix.postTranslate(-lcd.left, -lcd.top)
+            sceneMatrix.postScale(totalScale, totalScale)
+            sceneMatrix.postTranslate(left, top)
+        } else {
+            val pad = min(vw, vh) * 0.025f
+            val availW = (vw - pad * 2f).coerceAtLeast(1f)
+            val availH = (vh - pad * 2f).coerceAtLeast(1f)
+
+            val fitScale = min(availW / s.viewBoxWidth, availH / s.viewBoxHeight)
+            val totalScale = fitScale * userScale
+            val drawW = s.viewBoxWidth * totalScale
+            val drawH = s.viewBoxHeight * totalScale
+
+            val left = (vw - drawW) * 0.5f + userPanX
+            val top = (vh - drawH) * 0.5f + userPanY
+
+            sceneMatrix.postScale(totalScale, totalScale)
+            sceneMatrix.postTranslate(left, top)
+        }
         sceneMatrix.invert(inverseMatrix)
     }
 
@@ -167,8 +207,10 @@ class BrickHandheldView(context: Context) : View(context) {
         }
         val reflectorColor = if (style.useDynamicMaterialColor && resolvedDynamicReflectorColor != null) {
             resolvedDynamicReflectorColor!!
-        } else {
+        } else if (style.useCustomReflector) {
             style.reflectorColor.toInt()
+        } else {
+            s.authenticReflectorColor
         }
         val ghostColor = if (style.useCustomGhostColor) style.ghostPixelColor.toInt() else activeColor
         val shadowColor = style.shadowColor.toInt()
@@ -176,15 +218,29 @@ class BrickHandheldView(context: Context) : View(context) {
         // High-res target width for cached body/overlay bitmaps
         val bmpTargetWidth = (width * 1.4f).roundToInt().coerceIn(720, 1600)
 
+        if (fullScreenLcdMode) {
+            // Draw crisp edge-to-edge LCD reflector panel filling screen width
+            val corner = min(lcdBgRect.width(), lcdBgRect.height()) * 0.04f
+            lcdBgPaint.color = reflectorColor
+            canvas.drawRoundRect(lcdBgRect, corner, corner, lcdBgPaint)
+            lcdBorderPaint.color = Color.argb(60, 0, 0, 0)
+            canvas.drawRoundRect(lcdBgRect, corner, corner, lcdBorderPaint)
+        }
+
         canvas.save()
+        if (fullScreenLcdMode) {
+            canvas.clipRect(lcdBgRect)
+        }
         canvas.concat(sceneMatrix)
 
         dstRect.set(0f, 0f, s.viewBoxWidth, s.viewBoxHeight)
 
-        // 1. Handheld Body & Reflector layer
-        val bodyBmp = s.getBodyBitmap(bmpTargetWidth, style.useCustomReflector, reflectorColor)
-        if (bodyBmp != null && !bodyBmp.isRecycled) {
-            canvas.drawBitmap(bodyBmp, null, dstRect, bitmapPaint)
+        // 1. Handheld Body & Reflector layer (only in full handheld shell mode)
+        if (!fullScreenLcdMode) {
+            val bodyBmp = s.getBodyBitmap(bmpTargetWidth, style.useCustomReflector, reflectorColor)
+            if (bodyBmp != null && !bodyBmp.isRecycled) {
+                canvas.drawBitmap(bodyBmp, null, dstRect, bitmapPaint)
+            }
         }
 
         // 2. LCD Drop Shadow pass (behind active segments)
@@ -234,15 +290,17 @@ class BrickHandheldView(context: Context) : View(context) {
             }
         }
 
-        // 5. Optional glossy glass overlay on top of LCD
-        val overlayBmp = s.getOverlayBitmap(bmpTargetWidth)
-        if (overlayBmp != null && !overlayBmp.isRecycled) {
-            canvas.drawBitmap(overlayBmp, null, dstRect, bitmapPaint)
+        // 5. Optional glossy glass overlay on top of LCD (handheld shell mode)
+        if (!fullScreenLcdMode) {
+            val overlayBmp = s.getOverlayBitmap(bmpTargetWidth)
+            if (overlayBmp != null && !overlayBmp.isRecycled) {
+                canvas.drawBitmap(overlayBmp, null, dstRect, bitmapPaint)
+            }
         }
 
-        // 6. Optional Faceplate Hitbox outlines + live press ripple
-        val showHitboxes = controlSettings.showFaceplateHitboxes
-        if (showHitboxes || pressedButtons.isNotEmpty()) {
+        // 6. Optional Faceplate Hitbox outlines + live press ripple (handheld shell mode)
+        val showHitboxes = !fullScreenLcdMode && controlSettings.showFaceplateHitboxes
+        if (!fullScreenLcdMode && (showHitboxes || pressedButtons.isNotEmpty())) {
             val padFrac = controlSettings.faceplateHitboxPadding
             for (btn in s.buttonBounds) {
                 val isPressed = btn.buttonId in pressedButtons
@@ -294,7 +352,7 @@ class BrickHandheldView(context: Context) : View(context) {
 
     private fun hitTestFaceplateButton(viewX: Float, viewY: Float): String? {
         val s = scene ?: return null
-        if (!controlSettings.directFaceplateTouch) return null
+        if (fullScreenLcdMode || !controlSettings.directFaceplateTouch) return null
 
         tempPoint[0] = viewX
         tempPoint[1] = viewY

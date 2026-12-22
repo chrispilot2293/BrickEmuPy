@@ -1,8 +1,11 @@
 import json
+import pickle
 import queue
 import struct
 import threading
+import time
 import traceback
+import zlib
 from time import perf_counter_ns, sleep
 
 from cores import cores_map
@@ -50,6 +53,9 @@ class AndroidEmulatorSession:
         self._interconnect = None
         self._peripherals = []
         self._clock_sync = DeviceClockSynchronizer(self._config, enabled=auto_sync_clock)
+        self._initial_state_bytes = None
+        self._state_lock = threading.Lock()
+        self._pending_import_state = None
 
         self._base_cycle_time_ns = 1e9 / float(self._config["clock"])
         self._cycle_time_ns = self._base_cycle_time_ns
@@ -59,6 +65,19 @@ class AndroidEmulatorSession:
         self._last_clock_poll_ns = self._start_ns
 
         self._audio_buf = bytearray()
+
+    def set_initial_state(self, state_bytes: bytes):
+        self._initial_state_bytes = state_bytes
+
+    def export_state_bytes(self):
+        with self._state_lock:
+            if self._cpu is None:
+                return None
+            return _pack_session_state(self._config, self._cpu, self._peripherals)
+
+    def import_state_bytes(self, state_bytes):
+        if state_bytes:
+            self._pending_import_state = bytes(state_bytes)
 
     def start(self):
         if self._running:
@@ -175,6 +194,10 @@ class AndroidEmulatorSession:
                 dev = peripherals_map[name](value, self._interconnect)
                 self._peripherals.append(dev)
 
+        if self._initial_state_bytes:
+            _unpack_and_apply_state(self._initial_state_bytes, self._config, self._cpu, self._peripherals)
+            self._initial_state_bytes = None
+
     def _emit_vram(self):
         vram = self._cpu.get_VRAM()
         if isinstance(vram, (bytes, bytearray)):
@@ -255,6 +278,15 @@ class AndroidEmulatorSession:
                 if not self._process_commands():
                     break
 
+                pending_state = self._pending_import_state
+                if pending_state is not None:
+                    self._pending_import_state = None
+                    with self._state_lock:
+                        _unpack_and_apply_state(pending_state, self._config, self._cpu, self._peripherals)
+                    self._reset_audio()
+                    self._reset_timing()
+                    self._emit_vram()
+
                 if self._paused:
                     sleep(0.012)
                     continue
@@ -266,11 +298,12 @@ class AndroidEmulatorSession:
                 # Keep self._last_tick updated on EVERY instruction so high-rate
                 # toggle/DAC cores (SPLB32, SPL81408, PinTogglingSound, SPL0X) receive
                 # cycle-accurate audio timestamps!
-                while ns > self._last_tick and ns < next_display:
-                    cycles = cpu_clock()
-                    self._last_tick += cycles * cycle_time
-                    emit_clock(cycles)
-                    ns = perf_ns()
+                with self._state_lock:
+                    while ns > self._last_tick and ns < next_display:
+                        cycles = cpu_clock()
+                        self._last_tick += cycles * cycle_time
+                        emit_clock(cycles)
+                        ns = perf_ns()
 
                 self._flush_audio()
 
@@ -300,8 +333,187 @@ class AndroidEmulatorSession:
             self._flush_eeprom()
 
 
-def create_session(config_json: str, callbacks, auto_sync_clock: bool = True) -> AndroidEmulatorSession:
-    return AndroidEmulatorSession(config_json, callbacks, auto_sync_clock=auto_sync_clock)
+def _is_plain_state_value(val, depth=0):
+    if depth > 4:
+        return False
+    if val is None or isinstance(val, (bool, int, float, str, bytes, bytearray)):
+        return True
+    if isinstance(val, (list, tuple)):
+        return all(_is_plain_state_value(x, depth + 1) for x in val)
+    if isinstance(val, dict):
+        return all(
+            isinstance(k, (str, int)) and _is_plain_state_value(v, depth + 1)
+            for k, v in val.items()
+        )
+    return False
+
+
+_SKIP_STATE_KEYS = {
+    "_ROM", "_SROM", "_interconnect", "_sound", "_execute", "_sfr_tbl",
+    "_opcodes", "_mask", "_clock", "_mem_path",
+}
+
+
+def _snapshot_object_state(obj) -> dict:
+    out = {}
+    for k, v in vars(obj).items():
+        if k in _SKIP_STATE_KEYS or callable(v):
+            continue
+        if _is_plain_state_value(v):
+            if isinstance(v, bytearray):
+                out[k] = bytes(v)
+            elif isinstance(v, list):
+                out[k] = list(v)
+            elif isinstance(v, dict):
+                out[k] = {
+                    dk: (bytes(dv) if isinstance(dv, bytearray) else list(dv) if isinstance(dv, list) else dv)
+                    for dk, dv in v.items()
+                }
+            else:
+                out[k] = v
+    return out
+
+
+def _restore_object_state(obj, saved: dict):
+    cur = vars(obj)
+    for k, v in saved.items():
+        if k not in cur or k in _SKIP_STATE_KEYS:
+            continue
+        existing = cur[k]
+        if isinstance(existing, bytearray) and isinstance(v, (bytes, bytearray)):
+            if len(existing) == len(v):
+                existing[:] = v
+            else:
+                cur[k] = bytearray(v)
+        elif isinstance(existing, list) and isinstance(v, list):
+            cur[k] = list(v)
+        elif isinstance(existing, dict) and isinstance(v, dict):
+            restored = {}
+            for dk, dv in v.items():
+                if dk in existing and isinstance(existing[dk], bytearray) and isinstance(dv, (bytes, bytearray)):
+                    restored[dk] = bytearray(dv)
+                else:
+                    restored[dk] = dv
+            cur[k] = restored
+        else:
+            cur[k] = v
+
+
+def _pack_session_state(config: dict, cpu, peripherals: list) -> bytes:
+    payload = {
+        "v": 1,
+        "core": config.get("core", ""),
+        "game_id": config.get("id", ""),
+        "saved_epoch": time.time(),
+        "cpu": _snapshot_object_state(cpu),
+        "peripherals": [
+            (type(p).__name__, _snapshot_object_state(p))
+            for p in peripherals
+        ],
+    }
+    return zlib.compress(pickle.dumps(payload, protocol=4), level=6)
+
+
+def _unpack_and_apply_state(state_bytes: bytes, config: dict, cpu, peripherals: list) -> bool:
+    if not state_bytes:
+        return False
+    try:
+        payload = pickle.loads(zlib.decompress(bytes(state_bytes)))
+        if payload.get("core") != config.get("core"):
+            return False
+        _restore_object_state(cpu, payload.get("cpu", {}))
+        saved_periphs = payload.get("peripherals", [])
+        for p, (p_name, p_state) in zip(peripherals, saved_periphs):
+            if type(p).__name__ == p_name:
+                _restore_object_state(p, p_state)
+        return True
+    except Exception:
+        return False
+
+
+def create_session(
+    config_json: str,
+    callbacks,
+    auto_sync_clock: bool = True,
+    initial_state_bytes=None,
+) -> AndroidEmulatorSession:
+    sess = AndroidEmulatorSession(config_json, callbacks, auto_sync_clock=auto_sync_clock)
+    if initial_state_bytes:
+        sess.set_initial_state(bytes(initial_state_bytes))
+    return sess
+
+
+class _HeadlessSink:
+    def audio_handler(self, channel, data):
+        pass
+
+    def serial_tx_handler(self, data):
+        pass
+
+    def svg_element_handler(self, element, visible):
+        pass
+
+
+def run_headless_snapshot(
+    config_json: str,
+    state_bytes=None,
+    press_button: str = "",
+    step_ms: int = 180,
+):
+    """Steps a handheld headlessly for widget preview/interaction and returns (vram_bytes, state_bytes)."""
+    cfg = json.loads(config_json)
+    core_name = cfg["core"]
+    if core_name not in cores_map:
+        raise ValueError(f"Unsupported CPU core: {core_name}")
+
+    sink = _HeadlessSink()
+    interconnect = Interconnect(sink)
+    cpu = cores_map[core_name]["core"](cfg["mask_options"], cfg["clock"], interconnect)
+    peripherals = []
+    for name, value in cfg.get("peripherals", {}).items():
+        if name in peripherals_map:
+            peripherals.append(peripherals_map[name](value, interconnect))
+
+    if state_bytes:
+        _unpack_and_apply_state(bytes(state_bytes), cfg, cpu, peripherals)
+
+    clock_hz = float(cfg["clock"])
+    cpu_clock = cpu.clock
+    emit_clock = interconnect.emit_clock
+
+    def advance_ms(ms: int):
+        target_cycles = int(clock_hz * (ms / 1000.0))
+        done = 0
+        # Cap wall time at 350ms so widget update never stalls BroadcastReceiver
+        deadline = perf_counter_ns() + 350_000_000
+        while done < target_cycles and perf_counter_ns() < deadline:
+            c = cpu_clock()
+            done += c
+            emit_clock(c)
+
+    if press_button:
+        interconnect.emit_input(press_button, True)
+        advance_ms(min(90, max(40, step_ms // 2)))
+        interconnect.emit_input(press_button, False)
+        advance_ms(max(60, step_ms // 2))
+    else:
+        advance_ms(max(60, step_ms))
+
+    # Flush EEPROM if present
+    for dev in peripherals:
+        mem_path = getattr(dev, "_mem_path", None)
+        mem = getattr(dev, "_mem", None)
+        if mem_path and mem is not None:
+            try:
+                with open(mem_path, "wb") as f:
+                    f.write(mem)
+            except Exception:
+                pass
+
+    vram = cpu.get_VRAM()
+    vram_bytes = bytes(vram) if isinstance(vram, (bytes, bytearray)) else bytes(int(b) & 0xFF for b in vram)
+    new_state = _pack_session_state(cfg, cpu, peripherals)
+    return (vram_bytes, new_state)
 
 
 def get_supported_cores():

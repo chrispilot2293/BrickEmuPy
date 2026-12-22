@@ -29,6 +29,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CenterFocusWeak
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenWith
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -120,6 +123,7 @@ fun PlayScreen(
                     view.resolvedDynamicPixelColor = dynamicPixelArgb
                     view.resolvedDynamicReflectorColor = dynamicReflectorArgb
                     view.lcdStyle = uiState.prefs.lcdStyle
+                    view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
                     view.controlSettings = uiState.prefs.globalControls
                     view.scene = uiState.activeScene
                     viewModel.attachHandheldView(view)
@@ -176,6 +180,18 @@ fun PlayScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (uiState.pairedWatches.isNotEmpty()) {
+                            IconButton(
+                                onClick = { viewModel.syncActiveGameToWatch() },
+                                enabled = !uiState.isSyncingToWatch
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Watch,
+                                    contentDescription = "Sync device & state to Wear OS watch",
+                                    tint = colorScheme.secondary
+                                )
+                            }
+                        }
                         if (uiState.clockSyncSupported) {
                             IconButton(onClick = { viewModel.syncClockNow() }) {
                                 Icon(
@@ -384,6 +400,15 @@ fun PlayScreen(
                 }
                 IconButton(onClick = { viewModel.setShowQuickLcdSheet(true) }) {
                     Icon(Icons.Rounded.Palette, contentDescription = "LCD pixel colors")
+                }
+                FilledIconToggleButton(
+                    checked = uiState.prefs.fullScreenLcdMode,
+                    onCheckedChange = { checked -> viewModel.setFullScreenLcdMode(checked) }
+                ) {
+                    Icon(
+                        imageVector = if (uiState.prefs.fullScreenLcdMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        contentDescription = "Full-Screen LCD mode"
+                    )
                 }
                 FilledIconToggleButton(
                     checked = uiState.prefs.globalControls.showOverlayControls,
