@@ -7,7 +7,8 @@ data class BrickWidgetConfig(
     val gameId: String,
     val gameTitle: String,
     val fullScreenLcd: Boolean = false,
-    val showQuickButtons: Boolean = true
+    val showQuickButtons: Boolean = true,
+    val soundEnabled: Boolean = true
 )
 
 object WidgetPreferences {
@@ -20,6 +21,7 @@ object WidgetPreferences {
             .putString("w_${config.appWidgetId}_title", config.gameTitle)
             .putBoolean("w_${config.appWidgetId}_fullLcd", config.fullScreenLcd)
             .putBoolean("w_${config.appWidgetId}_quickBtns", config.showQuickButtons)
+            .putBoolean("w_${config.appWidgetId}_sound", config.soundEnabled)
             .apply()
     }
 
@@ -29,7 +31,13 @@ object WidgetPreferences {
         val title = prefs.getString("w_${appWidgetId}_title", "BrickEmuPy") ?: "BrickEmuPy"
         val fullLcd = prefs.getBoolean("w_${appWidgetId}_fullLcd", false)
         val quickBtns = prefs.getBoolean("w_${appWidgetId}_quickBtns", true)
-        return BrickWidgetConfig(appWidgetId, gameId, title, fullLcd, quickBtns)
+        val sound = prefs.getBoolean("w_${appWidgetId}_sound", true)
+        return BrickWidgetConfig(appWidgetId, gameId, title, fullLcd, quickBtns, sound)
+    }
+
+    fun setSoundEnabled(context: Context, appWidgetId: Int, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("w_${appWidgetId}_sound", enabled).apply()
     }
 
     fun delete(context: Context, appWidgetId: Int) {

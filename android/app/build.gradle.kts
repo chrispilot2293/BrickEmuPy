@@ -98,8 +98,8 @@ val embedWearCompanionApk by tasks.registering {
         File(xmlDir, "android_wear_micro_apk.xml").writeText(
             """<?xml version="1.0" encoding="utf-8"?>
 <wearableApp package="com.brickemupy.android">
-    <versionCode>9</versionCode>
-    <versionName>1.6.0</versionName>
+    <versionCode>10</versionCode>
+    <versionName>1.7.0</versionName>
     <rawPathResId>android_wear_micro_apk</rawPathResId>
 </wearableApp>
 """
@@ -115,8 +115,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.6.0"
+        versionCode = 10
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

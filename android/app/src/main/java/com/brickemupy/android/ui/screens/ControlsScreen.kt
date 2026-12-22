@@ -531,6 +531,49 @@ fun ControlsScreen(
                     }
 
                     Spacer(Modifier.height(6.dp))
+                    val localIp = remember(uiState.pairedWatches) {
+                        com.brickemupy.android.wearsync.NetworkMirrorServer.getLocalIpAddresses().firstOrNull()
+                    }
+                    val mirrorPort = com.brickemupy.android.wearsync.NetworkMirrorServer.currentPort()
+                    val wifiClients = com.brickemupy.android.wearsync.NetworkMirrorServer.connectedClientCount()
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Wifi,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (wifiClients > 0) {
+                                        "Wi-Fi / Mobile Mirror Active ($wifiClients watch)"
+                                    } else {
+                                        "Wi-Fi & Mobile Data Fallback Ready"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                            }
+                            Text(
+                                text = if (localIp != null) {
+                                    "When watch Bluetooth is off, the watch auto-connects over Wi-Fi ($localIp:$mirrorPort) or Wear Cloud Sync (Wi-Fi / Mobile Data)."
+                                } else {
+                                    "When watch Bluetooth is off, the watch auto-connects over Wear Cloud Sync (Wi-Fi / Mobile Data) or local Wi-Fi."
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
                     SettingToggleRow(
                         title = "Auto-Push ROM & State to Watch Storage",
                         subtitle = "Automatically copies active ROM, SVG, EEPROM, LCD colors, and state directly to watch internal storage on pause",

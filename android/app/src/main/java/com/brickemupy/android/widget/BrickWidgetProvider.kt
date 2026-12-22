@@ -25,16 +25,20 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Home Screen AppWidgetProvider (reverted to the rock-solid broadcast-driven architecture):
- * renders the selected BrickEmuPy handheld with its full device SVG UI (or Full-Screen LCD mode),
- * live LCD pixels in the user's chosen colors, tap-to-open-game action, and reliable broadcast
- * interactive quick handheld buttons right on the home screen.
+ * Hybrid Real-Time + Broadcast-Fallback Home Screen Widget Provider:
+ *  - Every interactive button (A, B, C, Mute, Refresh) uses PendingIntent.getBroadcast (NEVER
+ *    PendingIntent.getForegroundService!) so taps are 100% reliable on Android 12–16!
+ *  - Continuous real-time LCD updates & live audio are driven by BrickWidgetLiveService using
+ *    clean single-layout partiallyUpdateAppWidget() calls that never break button PendingIntents.
+ *  - If Android ever stops BrickWidgetLiveService in the background, button presses STILL execute
+ *    immediately via headless snapshot stepping and restart live updates automatically.
  */
 class BrickWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_WIDGET_BUTTON = "com.brickemupy.android.widget.ACTION_WIDGET_BUTTON"
         const val ACTION_WIDGET_REFRESH = "com.brickemupy.android.widget.ACTION_WIDGET_REFRESH"
+        const val ACTION_WIDGET_TOGGLE_MUTE = "com.brickemupy.android.widget.ACTION_WIDGET_TOGGLE_MUTE"
         const val EXTRA_WIDGET_ID = "extra_widget_id"
         const val EXTRA_BUTTON_ID = "extra_button_id"
         const val EXTRA_LAUNCH_GAME_ID = "extra_launch_game_id"
@@ -50,20 +54,22 @@ class BrickWidgetProvider : AppWidgetProvider() {
             if (ids.isEmpty()) return
             for (id in ids) {
                 scope.launch {
-                    renderAndPushWidget(appCtx, mgr, id, pressButtonId = null, forceStep = false)
+                    renderAndPushWidget(appCtx, mgr, id, pressButtonId = null, forceStep = false, scene = null, vramOverride = null)
                 }
             }
+            BrickWidgetLiveService.startOrSync(appCtx)
         }
 
         fun updateWidgetNow(context: Context, appWidgetId: Int) {
             val appCtx = context.applicationContext
             val mgr = AppWidgetManager.getInstance(appCtx)
             scope.launch {
-                renderAndPushWidget(appCtx, mgr, appWidgetId, pressButtonId = null, forceStep = true)
+                renderAndPushWidget(appCtx, mgr, appWidgetId, pressButtonId = null, forceStep = true, scene = null, vramOverride = null)
+                BrickWidgetLiveService.startOrSync(appCtx, appWidgetId)
             }
         }
 
-        private fun computeAspectPreservingBitmapSize(
+        fun computeAspectPreservingBitmapSize(
             scene: BrickSvgScene,
             fullScreenLcd: Boolean
         ): Pair<Int, Int> {
@@ -85,7 +91,9 @@ class BrickWidgetProvider : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
             pressButtonId: String?,
-            forceStep: Boolean
+            forceStep: Boolean,
+            scene: BrickSvgScene? = null,
+            vramOverride: ByteArray? = null
         ) {
             val views = RemoteViews(context.packageName, R.layout.widget_brick)
             val settingsStore = SettingsStore(context)
@@ -106,35 +114,47 @@ class BrickWidgetProvider : AppWidgetProvider() {
 
             val fullScreenLcd = widgetCfg?.fullScreenLcd ?: false
             val showQuickBtns = widgetCfg?.showQuickButtons ?: true
+            val soundEnabled = widgetCfg?.soundEnabled ?: true
             views.setTextViewText(R.id.widget_title, targetGame.displayName)
+            views.setTextViewText(R.id.widget_btn_mute, if (soundEnabled) "🔊" else "🔇")
 
-            val prepared = runCatching { repo.prepareSession(targetGame, prefs) }.getOrNull()
-            if (prepared == null) {
-                appWidgetManager.updateAppWidget(appWidgetId, views)
-                return
+            var ownedScene: BrickSvgScene? = null
+            var resolvedConfigJson: String? = null
+            val activeScene = scene ?: run {
+                val prepared = runCatching { repo.prepareSession(targetGame, prefs) }.getOrNull() ?: run {
+                    appWidgetManager.updateAppWidget(appWidgetId, views)
+                    return
+                }
+                ownedScene = prepared.svgScene
+                resolvedConfigJson = prepared.resolvedConfigJson
+                prepared.svgScene
             }
 
             try {
-                // Use latest saved VRAM snapshot, or step headlessly when a widget button is tapped or no snapshot exists yet
-                var vram = repo.loadVramSnapshot(targetGame.id)
-                if (pressButtonId != null || forceStep || vram == null) {
-                    val bridge = EmulatorBridge(context)
-                    val savedState = repo.loadStateBytes(targetGame.id)
-                    val stepResult = bridge.runHeadlessSnapshot(
-                        configJson = prepared.resolvedConfigJson,
-                        stateBytes = savedState,
-                        pressButton = pressButtonId ?: "",
-                        stepMs = if (pressButtonId != null) 220 else 160
-                    )
-                    if (stepResult != null) {
-                        vram = stepResult.first
-                        repo.saveVramSnapshot(targetGame.id, stepResult.first)
-                        repo.saveStateBytes(targetGame.id, stepResult.second)
+                var vram = vramOverride ?: repo.loadVramSnapshot(targetGame.id)
+                if ((pressButtonId != null || forceStep || vram == null) && vramOverride == null) {
+                    val cfgJson = resolvedConfigJson ?: runCatching { repo.prepareSession(targetGame, prefs) }.getOrNull()?.also {
+                        it.svgScene.recycle()
+                    }?.resolvedConfigJson
+                    if (cfgJson != null) {
+                        val bridge = EmulatorBridge(context)
+                        val savedState = repo.loadStateBytes(targetGame.id)
+                        val stepResult = bridge.runHeadlessSnapshot(
+                            configJson = cfgJson,
+                            stateBytes = savedState,
+                            pressButton = pressButtonId ?: "",
+                            stepMs = if (pressButtonId != null) 220 else 160
+                        )
+                        if (stepResult != null) {
+                            vram = stepResult.first
+                            repo.saveVramSnapshot(targetGame.id, stepResult.first)
+                            repo.saveStateBytes(targetGame.id, stepResult.second)
+                        }
                     }
                 }
 
-                val (pxW, pxH) = computeAspectPreservingBitmapSize(prepared.svgScene, fullScreenLcd)
-                val bmp = prepared.svgScene.renderCompositeBitmap(
+                val (pxW, pxH) = computeAspectPreservingBitmapSize(activeScene, fullScreenLcd)
+                val bmp = activeScene.renderCompositeBitmap(
                     outWidth = pxW,
                     outHeight = pxH,
                     vram = vram,
@@ -150,27 +170,44 @@ class BrickWidgetProvider : AppWidgetProvider() {
                 }
                 val launchPi = PendingIntent.getActivity(
                     context,
-                    appWidgetId * 10 + 1,
+                    appWidgetId * 100 + 1,
                     launchIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 views.setOnClickPendingIntent(R.id.widget_device_image, launchPi)
                 views.setOnClickPendingIntent(R.id.widget_title, launchPi)
 
-                // Refresh button click -> broadcast directly to BrickWidgetProvider
+                // Mute toggle -> reliable BroadcastReceiver PendingIntent
+                val muteIntent = Intent(context, BrickWidgetProvider::class.java).apply {
+                    action = ACTION_WIDGET_TOGGLE_MUTE
+                    putExtra(EXTRA_WIDGET_ID, appWidgetId)
+                }
+                views.setOnClickPendingIntent(
+                    R.id.widget_btn_mute,
+                    PendingIntent.getBroadcast(
+                        context,
+                        appWidgetId * 100 + 2,
+                        muteIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+
+                // Refresh / wake live widget -> reliable BroadcastReceiver PendingIntent
                 val refreshIntent = Intent(context, BrickWidgetProvider::class.java).apply {
                     action = ACTION_WIDGET_REFRESH
                     putExtra(EXTRA_WIDGET_ID, appWidgetId)
                 }
-                val refreshPi = PendingIntent.getBroadcast(
-                    context,
-                    appWidgetId * 10 + 2,
-                    refreshIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                views.setOnClickPendingIntent(
+                    R.id.widget_btn_refresh,
+                    PendingIntent.getBroadcast(
+                        context,
+                        appWidgetId * 100 + 3,
+                        refreshIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
                 )
-                views.setOnClickPendingIntent(R.id.widget_btn_refresh, refreshPi)
 
-                // Interactive handheld quick buttons (up to 3 primary A/B/C buttons from the .brick config)
+                // Interactive handheld quick buttons (A / B / C) -> reliable BroadcastReceiver PendingIntents
                 val btnSlots = listOf(R.id.widget_btn_1, R.id.widget_btn_2, R.id.widget_btn_3)
                 val primaryBtns = selectPrimaryWidgetButtons(targetGame.buttons.map { it.name })
                 if (showQuickBtns && primaryBtns.isNotEmpty()) {
@@ -185,13 +222,15 @@ class BrickWidgetProvider : AppWidgetProvider() {
                                 putExtra(EXTRA_WIDGET_ID, appWidgetId)
                                 putExtra(EXTRA_BUTTON_ID, btnId)
                             }
-                            val btnPi = PendingIntent.getBroadcast(
-                                context,
-                                appWidgetId * 10 + 3 + index,
-                                btnIntent,
-                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                            views.setOnClickPendingIntent(
+                                viewId,
+                                PendingIntent.getBroadcast(
+                                    context,
+                                    appWidgetId * 100 + 10 + index,
+                                    btnIntent,
+                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                                )
                             )
-                            views.setOnClickPendingIntent(viewId, btnPi)
                         } else {
                             views.setViewVisibility(viewId, View.GONE)
                         }
@@ -202,7 +241,7 @@ class BrickWidgetProvider : AppWidgetProvider() {
 
                 appWidgetManager.updateAppWidget(appWidgetId, views)
             } finally {
-                prepared.svgScene.recycle()
+                ownedScene?.recycle()
             }
         }
 
@@ -220,6 +259,7 @@ class BrickWidgetProvider : AppWidgetProvider() {
                 for (id in appWidgetIds) {
                     renderAndPushWidget(appCtx, appWidgetManager, id, pressButtonId = null, forceStep = false)
                 }
+                BrickWidgetLiveService.startOrSync(appCtx)
             } finally {
                 pendingResult.finish()
             }
@@ -246,28 +286,60 @@ class BrickWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val action = intent.action ?: return
+        val appCtx = context.applicationContext
         when (action) {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                refreshAllWidgets(context.applicationContext)
+                refreshAllWidgets(appCtx)
             }
-            ACTION_WIDGET_BUTTON,
-            ACTION_WIDGET_REFRESH -> {
+            ACTION_WIDGET_BUTTON -> {
                 val widgetId = intent.getIntExtra(EXTRA_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-                if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
-                val btnId = if (action == ACTION_WIDGET_BUTTON) intent.getStringExtra(EXTRA_BUTTON_ID) else null
+                val btnId = intent.getStringExtra(EXTRA_BUTTON_ID)
+                if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID || btnId.isNullOrBlank()) return
+
+                // Fast path: live service is already running in-process -> instant tap + audio + live frame!
+                if (BrickWidgetLiveService.dispatchButtonPressDirect(widgetId, btnId)) {
+                    return
+                }
+                // Guaranteed fallback: step immediately via broadcast goAsync(), then wake live service
                 val pendingResult = goAsync()
-                val appCtx = context.applicationContext
                 val mgr = AppWidgetManager.getInstance(appCtx)
                 scope.launch {
                     try {
-                        renderAndPushWidget(
-                            context = appCtx,
-                            appWidgetManager = mgr,
-                            appWidgetId = widgetId,
-                            pressButtonId = btnId,
-                            forceStep = true
-                        )
+                        renderAndPushWidget(appCtx, mgr, widgetId, pressButtonId = btnId, forceStep = true)
+                        BrickWidgetLiveService.startOrSync(appCtx, widgetId)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+            ACTION_WIDGET_TOGGLE_MUTE -> {
+                val widgetId = intent.getIntExtra(EXTRA_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+                if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+                val nextSound = !(WidgetPreferences.load(appCtx, widgetId)?.soundEnabled ?: true)
+                WidgetPreferences.setSoundEnabled(appCtx, widgetId, nextSound)
+                if (BrickWidgetLiveService.applyMuteDirect(widgetId, nextSound)) {
+                    return
+                }
+                val pendingResult = goAsync()
+                val mgr = AppWidgetManager.getInstance(appCtx)
+                scope.launch {
+                    try {
+                        renderAndPushWidget(appCtx, mgr, widgetId, pressButtonId = null, forceStep = false)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+            ACTION_WIDGET_REFRESH -> {
+                val widgetId = intent.getIntExtra(EXTRA_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+                if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+                val pendingResult = goAsync()
+                val mgr = AppWidgetManager.getInstance(appCtx)
+                scope.launch {
+                    try {
+                        renderAndPushWidget(appCtx, mgr, widgetId, pressButtonId = null, forceStep = true)
+                        BrickWidgetLiveService.startOrSync(appCtx, widgetId)
                     } finally {
                         pendingResult.finish()
                     }
@@ -280,6 +352,12 @@ class BrickWidgetProvider : AppWidgetProvider() {
         super.onDeleted(context, appWidgetIds)
         for (id in appWidgetIds) {
             WidgetPreferences.delete(context, id)
+            BrickWidgetLiveService.notifyWidgetDeleted(context.applicationContext, id)
         }
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        BrickWidgetLiveService.stopService(context.applicationContext)
     }
 }

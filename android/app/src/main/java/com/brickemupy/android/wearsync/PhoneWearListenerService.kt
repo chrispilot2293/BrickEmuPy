@@ -46,7 +46,9 @@ class PhoneWearListenerService : WearableListenerService() {
         val nodeId = messageEvent.sourceNodeId
         when (messageEvent.path) {
             WearSyncManager.PATH_MIRROR_START -> {
-                PhoneWearMirrorHub.addMirrorWatch(nodeId)
+                val modeTag = messageEvent.data.toString(Charsets.UTF_8)
+                val isNearby = modeTag != "CLOUD"
+                PhoneWearMirrorHub.addMirrorWatch(nodeId, isNearby = isNearby)
                 PhoneWearSyncBus.notifyMirrorStarted(nodeId)
                 if (!PhoneWearMirrorHub.isMainAppForeground()) {
                     PhoneWearMirrorService.startForWatch(applicationContext, nodeId)
@@ -62,7 +64,9 @@ class PhoneWearListenerService : WearableListenerService() {
 
             WearSyncManager.PATH_REMOTE_INPUT -> {
                 val cmd = messageEvent.data.toString(Charsets.UTF_8)
-                PhoneWearMirrorHub.addMirrorWatch(nodeId)
+                if (nodeId !in PhoneWearMirrorHub.activeMirrorNodes()) {
+                    PhoneWearMirrorHub.addMirrorWatch(nodeId, isNearby = true)
+                }
                 val handled = PhoneWearMirrorHub.dispatchRemoteInput(cmd)
                 if (!handled && !PhoneWearMirrorHub.isMainAppForeground()) {
                     PhoneWearMirrorService.startForWatch(applicationContext, nodeId)

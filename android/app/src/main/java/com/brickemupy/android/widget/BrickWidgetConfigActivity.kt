@@ -86,6 +86,7 @@ class BrickWidgetConfigActivity : ComponentActivity() {
             var selectedGameId by remember { mutableStateOf(existingCfg?.gameId ?: "") }
             var fullScreenLcd by remember { mutableStateOf(existingCfg?.fullScreenLcd ?: false) }
             var showQuickButtons by remember { mutableStateOf(existingCfg?.showQuickButtons ?: true) }
+            var soundEnabled by remember { mutableStateOf(existingCfg?.soundEnabled ?: true) }
             var loading by remember { mutableStateOf(true) }
 
             LaunchedEffect(Unit) {
@@ -116,9 +117,11 @@ class BrickWidgetConfigActivity : ComponentActivity() {
                     selectedGameId = selectedGameId,
                     fullScreenLcd = fullScreenLcd,
                     showQuickButtons = showQuickButtons,
+                    soundEnabled = soundEnabled,
                     onSelectGame = { selectedGameId = it },
                     onToggleFullScreenLcd = { fullScreenLcd = it },
                     onToggleQuickButtons = { showQuickButtons = it },
+                    onToggleSound = { soundEnabled = it },
                     onConfirm = {
                         val chosen = loadedGames.firstOrNull { it.id == selectedGameId } ?: return@WidgetSelectorScreen
                         WidgetPreferences.save(
@@ -128,7 +131,8 @@ class BrickWidgetConfigActivity : ComponentActivity() {
                                 gameId = chosen.id,
                                 gameTitle = chosen.displayName,
                                 fullScreenLcd = fullScreenLcd,
-                                showQuickButtons = showQuickButtons
+                                showQuickButtons = showQuickButtons,
+                                soundEnabled = soundEnabled
                             )
                         )
                         BrickWidgetProvider.updateWidgetNow(applicationContext, appWidgetId)
@@ -150,9 +154,11 @@ private fun WidgetSelectorScreen(
     selectedGameId: String,
     fullScreenLcd: Boolean,
     showQuickButtons: Boolean,
+    soundEnabled: Boolean,
     onSelectGame: (String) -> Unit,
     onToggleFullScreenLcd: (Boolean) -> Unit,
     onToggleQuickButtons: (Boolean) -> Unit,
+    onToggleSound: (Boolean) -> Unit,
     onConfirm: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -170,7 +176,7 @@ private fun WidgetSelectorScreen(
                 ) {
                     Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Place Device on Home Screen")
+                    Text("Place Live Device on Home Screen")
                 }
             }
         }
@@ -199,7 +205,7 @@ private fun WidgetSelectorScreen(
                     Column {
                         Text("Home Screen Handheld", style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            text = "Select any loaded ROM (${games.size} available) to place on your home screen with its full device SVG UI.",
+                            text = "Select any loaded ROM (${games.size} available) to run live on your home screen with its full SVG UI and quick buttons.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = cs.onSurfaceVariant
                         )
@@ -241,6 +247,21 @@ private fun WidgetSelectorScreen(
                                     )
                                 }
                                 Switch(checked = showQuickButtons, onCheckedChange = onToggleQuickButtons)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                    Text("Live Widget Sound", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "Play real-time handheld audio directly from the home screen widget",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+                                Switch(checked = soundEnabled, onCheckedChange = onToggleSound)
                             }
                         }
                     }

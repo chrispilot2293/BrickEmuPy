@@ -19,6 +19,7 @@ import com.brickemupy.android.data.GameRepository
 import com.brickemupy.android.data.SettingsStore
 import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.emulation.EmulatorCallbacks
+import com.brickemupy.android.widget.BrickWidgetLiveService
 import com.brickemupy.android.widget.BrickWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,7 @@ class PhoneWearMirrorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NetworkMirrorServer.start(applicationContext)
         bridge = EmulatorBridge(applicationContext)
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BrickEmuPy:WearMirror")?.apply {
@@ -136,6 +138,7 @@ class PhoneWearMirrorService : Service() {
                     persistAndStop()
                     return START_NOT_STICKY
                 }
+                BrickWidgetLiveService.setWearMirrorActive(applicationContext, true)
                 scope.launch {
                     ensureRunningAndSyncBundle(nodeId)
                 }
@@ -217,7 +220,7 @@ class PhoneWearMirrorService : Service() {
         runCatching { bridge.stopSession() }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         activeGameId = null
-        BrickWidgetProvider.refreshAllWidgets(applicationContext)
+        BrickWidgetLiveService.setWearMirrorActive(applicationContext, false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -228,7 +231,7 @@ class PhoneWearMirrorService : Service() {
         runCatching { bridge.stopSession() }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
-        BrickWidgetProvider.refreshAllWidgets(applicationContext)
+        BrickWidgetLiveService.setWearMirrorActive(applicationContext, false)
         scope.cancel()
         super.onDestroy()
     }

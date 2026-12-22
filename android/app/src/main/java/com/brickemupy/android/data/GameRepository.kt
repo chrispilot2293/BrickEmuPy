@@ -506,12 +506,17 @@ class GameRepository(private val context: Context) {
         val stateBytes = liveStateBytes ?: loadStateBytes(entry.id)
         val eepromFile = eepromFileFor(entry.id)
 
+        val hostIp = com.brickemupy.android.wearsync.NetworkMirrorServer.getLocalIpAddresses().firstOrNull()
+        val hostPort = com.brickemupy.android.wearsync.NetworkMirrorServer.currentPort()
         val manifestJson = buildJsonObject {
             put("id", JsonPrimitive(entry.id))
             put("fileName", JsonPrimitive(entry.fileName))
             put("displayName", JsonPrimitive(entry.displayName))
             put("core", JsonPrimitive(entry.core))
             put("hasRom", JsonPrimitive(romPath != null))
+            if (!hostIp.isNullOrBlank()) {
+                put("phoneNetworkHost", JsonPrimitive("$hostIp:$hostPort"))
+            }
             put("hasSoundRom", JsonPrimitive(sromPath != null))
             put("hasState", JsonPrimitive(stateBytes != null))
             put("hasEeprom", JsonPrimitive(eepromFile.exists()))

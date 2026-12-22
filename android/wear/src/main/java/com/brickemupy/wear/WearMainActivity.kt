@@ -95,9 +95,17 @@ import kotlin.math.abs
  */
 class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListener {
 
+    private enum class WatchTransportMode(val shortBadge: String) {
+        BLUETOOTH("BT • "),
+        WIFI_DIRECT("WIFI • "),
+        CLOUD_SYNC("CLOUD • "),
+        LOCAL("")
+    }
+
     private lateinit var store: WearSyncedStore
     private lateinit var bridge: EmulatorBridge
     private lateinit var audioEngine: AudioEngine
+    private lateinit var networkClient: WatchNetworkMirrorClient
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var viewRef: WeakReference<BrickHandheldView>? = null
@@ -111,6 +119,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     @Volatile
     private var lastVramSaveMs: Long = 0L
 
+    private var transportModeState by mutableStateOf(WatchTransportMode.LOCAL)
     private var isAmbientState by mutableStateOf(false)
     private var burnInProtection by mutableStateOf(false)
     private var ambientTick by mutableIntStateOf(0)
@@ -169,6 +178,24 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             setMuted(store.audioMuted)
             start()
         }
+        networkClient = WatchNetworkMirrorClient(
+            context = applicationContext,
+            onVram = { data -> handleIncomingLiveVram(data) },
+            onAudio = { data -> handleIncomingLiveAudio(data) },
+            onAudioReset = { audioEngine.reset() },
+            onBundle = { zipBytes ->
+                val syncedId = runCatching { store.unpackSyncedBundle(zipBytes) }.getOrNull()
+                if (syncedId != null) {
+                    WearSyncBus.notifyBundleReceived(syncedId)
+                    BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                }
+            },
+            onDisconnected = {
+                if (transportModeState == WatchTransportMode.WIFI_DIRECT) {
+                    transportModeState = WatchTransportMode.LOCAL
+                }
+            }
+        )
 
         setContent {
             MaterialTheme {
@@ -177,36 +204,36 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         }
     }
 
+    private fun handleIncomingLiveVram(data: ByteArray) {
+        if (!isLiveMirrorActive || data.isEmpty()) return
+        latestVram = data
+        viewRef?.get()?.updateVram(data)
+        val now = SystemClock.uptimeMillis()
+        val gameId = currentItem?.id
+        if (gameId != null && now - lastVramSaveMs > 2500L) {
+            lastVramSaveMs = now
+            val copy = data.copyOf()
+            ioScope.launch {
+                store.saveLastVram(gameId, copy)
+                BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+            }
+        }
+    }
+
+    private fun handleIncomingLiveAudio(data: ByteArray) {
+        if (!isLiveMirrorActive || store.audioMuted || data.isEmpty()) return
+        val decoded = AudioEngine.WireCodec.decode(data)
+        if (decoded.isNotEmpty()) {
+            audioEngine.submitBatch(decoded)
+        }
+    }
+
     override fun onMessageReceived(messageEvent: MessageEvent) {
         if (!isLiveMirrorActive) return
         when (messageEvent.path) {
-            WearSyncListenerService.PATH_LIVE_VRAM -> {
-                if (messageEvent.data.isNotEmpty()) {
-                    latestVram = messageEvent.data
-                    viewRef?.get()?.updateVram(messageEvent.data)
-                    val now = SystemClock.uptimeMillis()
-                    val gameId = currentItem?.id
-                    if (gameId != null && now - lastVramSaveMs > 2500L) {
-                        lastVramSaveMs = now
-                        val copy = messageEvent.data.copyOf()
-                        ioScope.launch {
-                            store.saveLastVram(gameId, copy)
-                            BrickComplicationRefresher.requestLcdRefresh(applicationContext)
-                        }
-                    }
-                }
-            }
-            WearSyncListenerService.PATH_LIVE_AUDIO -> {
-                if (!store.audioMuted && messageEvent.data.isNotEmpty()) {
-                    val decoded = AudioEngine.WireCodec.decode(messageEvent.data)
-                    if (decoded.isNotEmpty()) {
-                        audioEngine.submitBatch(decoded)
-                    }
-                }
-            }
-            WearSyncListenerService.PATH_LIVE_AUDIO_RESET -> {
-                audioEngine.reset()
-            }
+            WearSyncListenerService.PATH_LIVE_VRAM -> handleIncomingLiveVram(messageEvent.data)
+            WearSyncListenerService.PATH_LIVE_AUDIO -> handleIncomingLiveAudio(messageEvent.data)
+            WearSyncListenerService.PATH_LIVE_AUDIO_RESET -> audioEngine.reset()
         }
     }
 
@@ -227,6 +254,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     }
 
     private fun sendRemoteCommand(cmd: String) {
+        if (networkClient.isConnected() && networkClient.sendInput(cmd)) {
+            return
+        }
         val nodeId = connectedPhoneNodeId
         val payload = cmd.toByteArray(Charsets.UTF_8)
         val client = Wearable.getMessageClient(applicationContext)
@@ -234,35 +264,90 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             client.sendMessage(nodeId, WearSyncListenerService.PATH_REMOTE_INPUT, payload)
         } else {
             ioScope.launch {
-                val nodes = runCatching { Wearable.getNodeClient(applicationContext).connectedNodes.await() }
-                    .getOrDefault(emptyList())
-                nodes.firstOrNull()?.let { n ->
-                    connectedPhoneNodeId = n.id
-                    client.sendMessage(n.id, WearSyncListenerService.PATH_REMOTE_INPUT, payload)
+                val phone = findReachablePhoneNode()
+                if (phone != null) {
+                    connectedPhoneNodeId = phone.id
+                    client.sendMessage(phone.id, WearSyncListenerService.PATH_REMOTE_INPUT, payload)
                 }
             }
         }
     }
 
-    private suspend fun startPhoneMirrorSession(): Boolean = withContext(Dispatchers.IO) {
-        val nodes = runCatching { Wearable.getNodeClient(applicationContext).connectedNodes.await() }
+    private suspend fun findReachablePhoneNode(): com.google.android.gms.wearable.Node? {
+        val connected = runCatching { Wearable.getNodeClient(applicationContext).connectedNodes.await() }
             .getOrDefault(emptyList())
-        val phone = nodes.firstOrNull() ?: return@withContext false
-        connectedPhoneNodeId = phone.id
-        runCatching {
-            Wearable.getMessageClient(applicationContext)
-                .sendMessage(phone.id, WearSyncListenerService.PATH_MIRROR_START, ByteArray(0))
+        val capNodes = runCatching {
+            Wearable.getCapabilityClient(applicationContext)
+                .getCapability("brickemupy_phone_companion", com.google.android.gms.wearable.CapabilityClient.FILTER_REACHABLE)
                 .await()
-            true
-        }.getOrDefault(false)
+                .nodes
+        }.getOrDefault(emptySet())
+        val all = (connected + capNodes).distinctBy { it.id }
+        return all.firstOrNull { it.isNearby } ?: all.firstOrNull()
+    }
+
+    /**
+     * 3-Tier Automatic Live Mirror Connect:
+     *  1. Bluetooth Nearby Wearable node (BT • ~18 FPS)
+     *  2. Direct Wi-Fi / Hotspot / VPN TCP via mDNS or cached Phone IP (WIFI • ~20 FPS, works with BT OFF!)
+     *  3. Wear OS Cloud Sync over Wi-Fi or LTE/5G Mobile Data (CLOUD • ~7 FPS, works across networks with BT OFF!)
+     */
+    private suspend fun startPhoneMirrorSession(): Boolean = withContext(Dispatchers.IO) {
+        networkClient.disconnect(notify = false)
+        val phone = findReachablePhoneNode()
+
+        // Tier 1: Direct Bluetooth connected nearby phone
+        if (phone != null && phone.isNearby) {
+            connectedPhoneNodeId = phone.id
+            val ok = runCatching {
+                Wearable.getMessageClient(applicationContext)
+                    .sendMessage(phone.id, WearSyncListenerService.PATH_MIRROR_START, "BT".toByteArray(Charsets.UTF_8))
+                    .await()
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                transportModeState = WatchTransportMode.BLUETOOTH
+                return@withContext true
+            }
+        }
+
+        // Tier 2: Bluetooth disconnected -> try Direct Wi-Fi / Hotspot / VPN TCP (auto-discovered via mDNS or cached IP)
+        val candidates = listOfNotNull(store.lastPhoneNetworkHost)
+        if (networkClient.connectAuto(candidates)) {
+            connectedPhoneNodeId = null
+            transportModeState = WatchTransportMode.WIFI_DIRECT
+            return@withContext true
+        }
+
+        // Tier 3: Watch on Mobile Data (LTE/5G) or separate Wi-Fi -> use Wear Cloud Sync reachable phone node!
+        if (phone != null) {
+            connectedPhoneNodeId = phone.id
+            val ok = runCatching {
+                Wearable.getMessageClient(applicationContext)
+                    .sendMessage(phone.id, WearSyncListenerService.PATH_MIRROR_START, "CLOUD".toByteArray(Charsets.UTF_8))
+                    .await()
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                transportModeState = WatchTransportMode.CLOUD_SYNC
+                return@withContext true
+            }
+        }
+
+        transportModeState = WatchTransportMode.LOCAL
+        false
     }
 
     private fun stopPhoneMirrorSessionAsync() {
-        val nodeId = connectedPhoneNodeId ?: return
-        runCatching {
-            Wearable.getMessageClient(applicationContext)
-                .sendMessage(nodeId, WearSyncListenerService.PATH_MIRROR_STOP, ByteArray(0))
+        networkClient.disconnect(notify = false)
+        val nodeId = connectedPhoneNodeId
+        if (nodeId != null) {
+            runCatching {
+                Wearable.getMessageClient(applicationContext)
+                    .sendMessage(nodeId, WearSyncListenerService.PATH_MIRROR_STOP, ByteArray(0))
+            }
         }
+        transportModeState = WatchTransportMode.LOCAL
     }
 
     private suspend fun syncStateBackToPhone(item: WearGameItem): String = withContext(Dispatchers.IO) {
@@ -291,18 +376,17 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     }
 
     private suspend fun requestSyncFromPhone(): String = withContext(Dispatchers.IO) {
-        val nodes = runCatching { Wearable.getNodeClient(applicationContext).connectedNodes.await() }
-            .getOrDefault(emptyList())
-        if (nodes.isEmpty()) return@withContext "No phone connected"
-        val msgClient = Wearable.getMessageClient(applicationContext)
-        var sent = 0
-        for (node in nodes) {
-            runCatching {
-                msgClient.sendMessage(node.id, WearSyncListenerService.PATH_REQUEST_SYNC, ByteArray(0)).await()
-                sent++
-            }
+        if (networkClient.isConnected() && networkClient.sendInput("SYNC_REQ")) {
+            return@withContext "Pulling active ROM over Wi-Fi…"
         }
-        if (sent > 0) "Pulling active ROM from phone…" else "Could not reach phone"
+        val phone = findReachablePhoneNode() ?: return@withContext "No phone reachable (BT/Wi-Fi/Cloud)"
+        val ok = runCatching {
+            Wearable.getMessageClient(applicationContext)
+                .sendMessage(phone.id, WearSyncListenerService.PATH_REQUEST_SYNC, ByteArray(0))
+                .await()
+            true
+        }.getOrDefault(false)
+        if (ok) "Pulling active ROM from phone…" else "Could not reach phone"
     }
 
     @Composable
@@ -373,8 +457,14 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     }
                     isLiveMirrorActive = true
                     val ok = startPhoneMirrorSession()
-                    if (!ok) {
-                        // Phone unreachable -> fall back seamlessly to Standalone Local Watch Mode!
+                    if (ok) {
+                        when (transportModeState) {
+                            WatchTransportMode.WIFI_DIRECT -> statusBanner = "Connected via Wi-Fi Direct"
+                            WatchTransportMode.CLOUD_SYNC -> statusBanner = "Connected via Wi-Fi / Mobile Cloud"
+                            else -> {}
+                        }
+                    } else {
+                        // Phone unreachable on BT, Wi-Fi, and Cloud -> fall back seamlessly to Standalone Local Watch Mode!
                         isLiveMirrorActive = false
                         liveMirror = false
                         statusBanner = "Phone offline — running locally"
@@ -641,6 +731,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             }
                         },
                         update = { view ->
+                            val sceneChanged = view.scene !== prepared.svgScene
                             view.lowPowerWatchMode = true
                             view.lcdStyle = store.lcdStyle
                             view.fullScreenLcdMode = fullScreenLcd
@@ -649,6 +740,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 directFaceplateTouch = !fullScreenLcd && !swipeControls
                             )
                             view.scene = prepared.svgScene
+                            if (sceneChanged) {
+                                (latestVram ?: store.loadLastVram(prepared.item.id))?.let { view.updateVram(it) }
+                            }
                             viewRef = WeakReference(view)
                         }
                     )
@@ -760,7 +854,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = (if (liveMirror) "LIVE • " else "") + prepared.item.displayName,
+                                text = (if (liveMirror) transportModeState.shortBadge.ifEmpty { "LIVE • " } else "") + prepared.item.displayName,
                                 fontSize = 10.sp,
                                 color = Color.White,
                                 maxLines = 1,
@@ -964,6 +1058,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     override fun onDestroy() {
         super.onDestroy()
         Wearable.getMessageClient(this).removeListener(this)
+        networkClient.disconnect(notify = false)
         if (isLiveMirrorActive) stopPhoneMirrorSessionAsync()
         bridge.stopSession()
         audioEngine.stop()

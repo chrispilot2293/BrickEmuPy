@@ -268,16 +268,23 @@ class BrickWatchFaceActionReceiver : BroadcastReceiver() {
                     else -> null
                 } ?: return@launch
 
-                val nodes = runCatching { Wearable.getNodeClient(appCtx).connectedNodes.await() }
+                val capNodes = runCatching {
+                    Wearable.getCapabilityClient(appCtx)
+                        .getCapability("brickemupy_phone_companion", com.google.android.gms.wearable.CapabilityClient.FILTER_REACHABLE)
+                        .await()
+                        .nodes
+                }.getOrDefault(emptySet())
+                val connectedNodes = runCatching { Wearable.getNodeClient(appCtx).connectedNodes.await() }
                     .getOrDefault(emptyList())
-                val phone = nodes.firstOrNull()
+                val phone = (connectedNodes + capNodes).sortedByDescending { it.isNearby }.firstOrNull()
+
                 if (phone != null) {
                     val client = Wearable.getMessageClient(appCtx)
-                    // Ensure phone mirror service is running briefly to process tap & emit fresh VRAM
+                    val modeTag = if (phone.isNearby) "BT" else "CLOUD"
                     runCatching {
-                        client.sendMessage(phone.id, WearSyncListenerService.PATH_MIRROR_START, ByteArray(0)).await()
+                        client.sendMessage(phone.id, WearSyncListenerService.PATH_MIRROR_START, modeTag.toByteArray(Charsets.UTF_8)).await()
                     }
-                    delay(120L)
+                    delay(140L)
                     runCatching {
                         client.sendMessage(
                             phone.id,
@@ -285,12 +292,34 @@ class BrickWatchFaceActionReceiver : BroadcastReceiver() {
                             "PULSE:$targetBtn".toByteArray(Charsets.UTF_8)
                         ).await()
                     }
-                    // Wait for updated VRAM frame to arrive via WearSyncListenerService, then refresh Watch Face
-                    delay(450L)
+                    delay(480L)
                     BrickComplicationRefresher.requestLcdRefresh(appCtx)
                     delay(1500L)
                     runCatching {
                         client.sendMessage(phone.id, WearSyncListenerService.PATH_MIRROR_STOP, ByteArray(0))
+                    }
+                } else {
+                    // Bluetooth & Cloud offline -> try direct Wi-Fi TCP mirror pulse!
+                    val host = store.lastPhoneNetworkHost
+                    val activeId = active?.id
+                    val netClient = WatchNetworkMirrorClient(
+                        context = appCtx,
+                        onVram = { v ->
+                            if (activeId != null) {
+                                store.saveLastVram(activeId, v)
+                                BrickComplicationRefresher.requestLcdRefresh(appCtx)
+                            }
+                        },
+                        onAudio = {},
+                        onAudioReset = {},
+                        onBundle = {},
+                        onDisconnected = {}
+                    )
+                    if (netClient.connectAuto(listOfNotNull(host))) {
+                        netClient.sendInput("PULSE:$targetBtn")
+                        delay(700L)
+                        BrickComplicationRefresher.requestLcdRefresh(appCtx)
+                        netClient.disconnect(notify = false)
                     }
                 }
             } finally {

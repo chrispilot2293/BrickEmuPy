@@ -199,4 +199,29 @@ class BrickEmuUnitTest {
         val dtector = ControlDefaults.resolveAbcButtons(listOf("btnA", "btnB", "btnC", "btnSensor"))
         assertEquals(Triple("btnA", "btnB", "btnC"), dtector)
     }
+
+    @Test
+    fun mirrorHub_tracksDirectWifiClientsAndCloudNodes() {
+        val hub = com.brickemupy.android.wearsync.PhoneWearMirrorHub
+        hub.removeNetworkClient("test-wifi-1")
+        hub.removeMirrorWatch("cloud-node-1")
+        hub.setMainAppForeground(true)
+
+        // Direct Wi-Fi TCP watch connects -> enables mirroring and watch audio routing
+        hub.addNetworkClient("test-wifi-1")
+        assertTrue(hub.hasMirrorWatches())
+        assertTrue(hub.shouldRouteAudioToWatch())
+        assertTrue("net:test-wifi-1" in hub.activeMirrorNodes())
+
+        // Direct Wi-Fi disconnects, Cloud Sync (Wi-Fi/Mobile) node connects
+        hub.removeNetworkClient("test-wifi-1")
+        assertTrue(!hub.hasMirrorWatches())
+        hub.addMirrorWatch("cloud-node-1", isNearby = false)
+        assertTrue(hub.hasMirrorWatches())
+        assertTrue(hub.shouldRouteAudioToWatch())
+
+        // Clean up
+        hub.removeMirrorWatch("cloud-node-1")
+        assertTrue(!hub.hasMirrorWatches())
+    }
 }

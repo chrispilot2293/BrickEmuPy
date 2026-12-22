@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.brickemupy.android.widget.BrickWidgetLiveService.pauseForMainApp(applicationContext)
         viewModel.onActivityResumed()
     }
 

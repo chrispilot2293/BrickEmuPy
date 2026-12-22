@@ -64,9 +64,13 @@ object PhoneWearSyncBus {
  */
 object PhoneWearMirrorHub {
     private val mirrorNodes = ConcurrentHashMap.newKeySet<String>()
+    private val cloudOnlyNodes = ConcurrentHashMap.newKeySet<String>()
+    private val networkClients = ConcurrentHashMap.newKeySet<String>()
     private val mainAppForeground = AtomicBoolean(false)
     private val audioRoutedToWatch = AtomicBoolean(false)
-    private val lastVramSentMs = AtomicLong(0L)
+    private val lastBtVramSentMs = AtomicLong(0L)
+    private val lastCloudVramSentMs = AtomicLong(0L)
+    private val lastNetVramSentMs = AtomicLong(0L)
     @Volatile
     private var lastSentVram: ByteArray? = null
     @Volatile
@@ -85,28 +89,62 @@ object PhoneWearMirrorHub {
     @Volatile
     private var lastAudioContext: Context? = null
 
-    private const val MIN_VRAM_INTERVAL_MS = 55L // ~18 FPS real-time Bluetooth mirror
-    private const val AUDIO_COALESCE_MS = 40L    // ~25 Hz max Bluetooth audio packets
-    private const val AUDIO_IMMEDIATE_FLUSH_BYTES = 6400 // ~160 events (~40 ms of SPLB32 toggles)
+    private const val MIN_BT_VRAM_INTERVAL_MS = 55L     // ~18 FPS over Bluetooth
+    private const val MIN_NET_VRAM_INTERVAL_MS = 48L    // ~20 FPS over Direct Wi-Fi / Network TCP
+    private const val MIN_CLOUD_VRAM_INTERVAL_MS = 140L // ~7 FPS adaptive cadence for Cloud Sync (Wi-Fi / Mobile LTE)
+    private const val AUDIO_COALESCE_FAST_MS = 40L      // BT / Direct Wi-Fi
+    private const val AUDIO_COALESCE_CLOUD_MS = 90L     // Cloud Sync (Wi-Fi / Mobile LTE)
+    private const val AUDIO_IMMEDIATE_FLUSH_BYTES = 6400
 
-    fun addMirrorWatch(nodeId: String) {
+    fun addMirrorWatch(nodeId: String, isNearby: Boolean = true) {
+        if (nodeId.startsWith("net:")) {
+            addNetworkClient(nodeId.removePrefix("net:"))
+            return
+        }
         mirrorNodes.add(nodeId)
+        if (isNearby) cloudOnlyNodes.remove(nodeId) else cloudOnlyNodes.add(nodeId)
         audioRoutedToWatch.set(true)
         lastSentVram = null
-        lastVramSentMs.set(0L)
+        lastBtVramSentMs.set(0L)
+        lastCloudVramSentMs.set(0L)
     }
 
     fun removeMirrorWatch(nodeId: String) {
+        if (nodeId.startsWith("net:")) {
+            removeNetworkClient(nodeId.removePrefix("net:"))
+            return
+        }
         mirrorNodes.remove(nodeId)
-        if (mirrorNodes.isEmpty()) {
+        cloudOnlyNodes.remove(nodeId)
+        if (!hasMirrorWatches()) {
             audioRoutedToWatch.set(false)
             clearPendingAudio()
         }
     }
 
-    fun hasMirrorWatches(): Boolean = mirrorNodes.isNotEmpty()
+    fun addNetworkClient(clientId: String) {
+        networkClients.add(clientId)
+        audioRoutedToWatch.set(true)
+        lastSentVram = null
+        lastNetVramSentMs.set(0L)
+    }
 
-    fun activeMirrorNodes(): Set<String> = mirrorNodes.toSet()
+    fun removeNetworkClient(clientId: String) {
+        networkClients.remove(clientId)
+        if (!hasMirrorWatches()) {
+            audioRoutedToWatch.set(false)
+            clearPendingAudio()
+        }
+    }
+
+    fun hasMirrorWatches(): Boolean = mirrorNodes.isNotEmpty() || networkClients.isNotEmpty()
+
+    fun activeMirrorNodes(): Set<String> {
+        val out = LinkedHashSet<String>(mirrorNodes.size + networkClients.size)
+        out.addAll(mirrorNodes)
+        for (cid in networkClients) out.add("net:$cid")
+        return out
+    }
 
     fun isMainAppForeground(): Boolean = mainAppForeground.get()
 
@@ -115,7 +153,7 @@ object PhoneWearMirrorHub {
     }
 
     fun setAudioRoutedToWatch(routed: Boolean) {
-        val next = routed && mirrorNodes.isNotEmpty()
+        val next = routed && hasMirrorWatches()
         audioRoutedToWatch.set(next)
         if (!next) {
             clearPendingAudio()
@@ -124,11 +162,11 @@ object PhoneWearMirrorHub {
 
     /**
      * Returns true when audio should play exclusively on the Wear OS watch speaker instead of the
-     * phone speaker (i.e., watch app is actively mirroring and either the phone app is in background
-     * or the latest interaction came from the watch).
+     * phone speaker (i.e., watch app is actively mirroring via Bluetooth, Wi-Fi Direct, or Cloud Sync,
+     * and either the phone app is in background or the latest interaction came from the watch).
      */
     fun shouldRouteAudioToWatch(): Boolean {
-        if (mirrorNodes.isEmpty()) return false
+        if (!hasMirrorWatches()) return false
         return !mainAppForeground.get() || audioRoutedToWatch.get()
     }
 
@@ -145,7 +183,7 @@ object PhoneWearMirrorHub {
     }
 
     fun dispatchRemoteInput(command: String): Boolean {
-        if (mirrorNodes.isNotEmpty()) {
+        if (hasMirrorWatches()) {
             audioRoutedToWatch.set(true)
         }
         val fg = foregroundInputHandler
@@ -163,7 +201,8 @@ object PhoneWearMirrorHub {
 
     /**
      * Streams a tiny raw VRAM frame (256–512 bytes) to every actively mirroring Wear OS watch
-     * and notifies any attached local widget observer so widgets never need a competing Python thread.
+     * (Bluetooth, Direct Wi-Fi/Network TCP, and Wi-Fi/Mobile Cloud Sync) and notifies any local
+     * widget observer so widgets never need a competing Python thread.
      */
     fun broadcastVram(
         context: Context,
@@ -174,31 +213,61 @@ object PhoneWearMirrorHub {
         if (gameId != null) {
             vramMirrorObserver?.invoke(gameId, vram)
         }
-        if (mirrorNodes.isEmpty()) return
+        if (!hasMirrorWatches()) return
         val now = SystemClock.uptimeMillis()
         if (!force) {
             val prev = lastSentVram
             if (prev != null && prev.contentEquals(vram)) return
-            if (now - lastVramSentMs.get() < MIN_VRAM_INTERVAL_MS) return
         }
-        lastVramSentMs.set(now)
         val copy = vram.copyOf()
-        lastSentVram = copy
-        val client = Wearable.getMessageClient(context.applicationContext)
-        for (nodeId in mirrorNodes) {
-            client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, copy)
+        var sentAny = false
+
+        // 1. Direct Wi-Fi / Hotspot / VPN / Mobile TCP clients (full 20 FPS!)
+        if (networkClients.isNotEmpty() && (force || now - lastNetVramSentMs.get() >= MIN_NET_VRAM_INTERVAL_MS)) {
+            lastNetVramSentMs.set(now)
+            NetworkMirrorServer.broadcastVram(copy)
+            sentAny = true
+        }
+
+        // 2. Wearable MessageClient nodes (Bluetooth nearby at ~18 FPS, Cloud Sync Wi-Fi/Mobile at ~7 FPS)
+        if (mirrorNodes.isNotEmpty()) {
+            val client = Wearable.getMessageClient(context.applicationContext)
+            val btReady = force || (now - lastBtVramSentMs.get() >= MIN_BT_VRAM_INTERVAL_MS)
+            val cloudReady = force || (now - lastCloudVramSentMs.get() >= MIN_CLOUD_VRAM_INTERVAL_MS)
+            var sentBt = false
+            var sentCloud = false
+            for (nodeId in mirrorNodes) {
+                val isCloud = nodeId in cloudOnlyNodes
+                if (!isCloud && btReady) {
+                    client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, copy)
+                    sentBt = true
+                    sentAny = true
+                } else if (isCloud && cloudReady) {
+                    client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, copy)
+                    sentCloud = true
+                    sentAny = true
+                }
+            }
+            if (sentBt) lastBtVramSentMs.set(now)
+            if (sentCloud) lastCloudVramSentMs.set(now)
+        }
+
+        if (sentAny) {
+            lastSentVram = copy
         }
     }
 
     /**
-     * Coalesces and compresses packed audio events (~40 ms window) before streaming over
-     * Wearable MessageClient so even 4 MHz SPLB32 beeps play smoothly on the watch speaker
-     * without saturating Bluetooth RPC rate limits.
+     * Coalesces and compresses packed audio events before streaming over Direct Wi-Fi TCP and/or
+     * Wearable MessageClient (Bluetooth / Cloud Sync Wi-Fi & Mobile Data).
      */
     fun broadcastAudio(context: Context, packedEvents: ByteArray) {
-        if (mirrorNodes.isEmpty() || packedEvents.isEmpty()) return
+        if (!hasMirrorWatches() || packedEvents.isEmpty()) return
         val appCtx = context.applicationContext
         lastAudioContext = appCtx
+        val cloudOnly = networkClients.isEmpty() && mirrorNodes.isNotEmpty() && mirrorNodes.all { it in cloudOnlyNodes }
+        val coalesceMs = if (cloudOnly) AUDIO_COALESCE_CLOUD_MS else AUDIO_COALESCE_FAST_MS
+
         var immediateChunk: ByteArray? = null
         synchronized(audioLock) {
             audioOutBuf.write(packedEvents)
@@ -210,7 +279,7 @@ object PhoneWearMirrorHub {
             } else if (pendingAudioFlush == null) {
                 pendingAudioFlush = audioScheduler.schedule(
                     { flushAudioBuffer() },
-                    AUDIO_COALESCE_MS,
+                    coalesceMs,
                     TimeUnit.MILLISECONDS
                 )
             }
@@ -220,10 +289,14 @@ object PhoneWearMirrorHub {
 
     fun broadcastAudioReset(context: Context) {
         clearPendingAudio()
-        if (mirrorNodes.isEmpty()) return
-        val client = Wearable.getMessageClient(context.applicationContext)
-        for (nodeId in mirrorNodes) {
-            client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_AUDIO_RESET, ByteArray(0))
+        if (networkClients.isNotEmpty()) {
+            NetworkMirrorServer.broadcastAudioReset()
+        }
+        if (mirrorNodes.isNotEmpty()) {
+            val client = Wearable.getMessageClient(context.applicationContext)
+            for (nodeId in mirrorNodes) {
+                client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_AUDIO_RESET, ByteArray(0))
+            }
         }
     }
 
@@ -244,29 +317,35 @@ object PhoneWearMirrorHub {
             audioOutBuf.reset()
         }
         val ctx = lastAudioContext ?: return
-        if (mirrorNodes.isEmpty()) return
+        if (!hasMirrorWatches()) return
         sendEncodedAudio(ctx, chunk)
     }
 
     private fun sendEncodedAudio(appCtx: Context, rawBatch: ByteArray) {
-        val nodes = mirrorNodes.toList()
-        if (nodes.isEmpty()) return
+        if (!hasMirrorWatches()) return
         val encoded = AudioEngine.WireCodec.encode(rawBatch)
-        val client = Wearable.getMessageClient(appCtx)
-        for (nodeId in nodes) {
-            client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_AUDIO, encoded)
+        if (networkClients.isNotEmpty()) {
+            NetworkMirrorServer.broadcastAudio(encoded)
+        }
+        val nodes = mirrorNodes.toList()
+        if (nodes.isNotEmpty()) {
+            val client = Wearable.getMessageClient(appCtx)
+            for (nodeId in nodes) {
+                client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_AUDIO, encoded)
+            }
         }
     }
 }
 
 /**
- * Manages Wear OS paired watch detection, automatic companion install helpers,
+ * Manages Wear OS paired watch detection (Bluetooth + Cloud Sync Wi-Fi/Mobile + Direct Wi-Fi TCP),
  * real-time Phone <-> Watch VRAM & audio mirroring, and full ROM + SVG + live CPU/EEPROM state syncing.
  */
 class WearSyncManager(private val context: Context) {
 
     companion object {
         const val WEAR_CAPABILITY = "brickemupy_wear_companion"
+        const val PHONE_CAPABILITY = "brickemupy_phone_companion"
         const val PATH_SYNC_BUNDLE = "/brickemupy/sync/bundle"
         const val PATH_STATE_BACK = "/brickemupy/sync/state_back"
         const val PATH_REQUEST_SYNC = "/brickemupy/cmd/request_sync"
@@ -283,27 +362,36 @@ class WearSyncManager(private val context: Context) {
             Wearable.getNodeClient(context).connectedNodes.await()
         }.getOrDefault(emptyList())
 
-        if (nodes.isEmpty()) return@withContext emptyList()
-
         val capInfo = runCatching {
             Wearable.getCapabilityClient(context)
-                .getCapability(WEAR_CAPABILITY, CapabilityClient.FILTER_ALL)
+                .getCapability(WEAR_CAPABILITY, CapabilityClient.FILTER_REACHABLE)
                 .await()
         }.getOrNull()
 
         val installedNodeIds = capInfo?.nodes?.map { it.id }?.toSet() ?: emptySet()
-        nodes.map { n ->
-            PairedWatchInfo(
+        val combined = LinkedHashMap<String, PairedWatchInfo>()
+        for (n in nodes) {
+            combined[n.id] = PairedWatchInfo(
                 nodeId = n.id,
-                displayName = n.displayName,
+                displayName = if (n.isNearby) n.displayName else "${n.displayName} (Cloud Wi-Fi/Mobile)",
                 isCompanionInstalled = n.id in installedNodeIds
             )
         }
+        capInfo?.nodes?.forEach { n ->
+            if (n.id !in combined) {
+                combined[n.id] = PairedWatchInfo(
+                    nodeId = n.id,
+                    displayName = if (n.isNearby) n.displayName else "${n.displayName} (Cloud Wi-Fi/Mobile)",
+                    isCompanionInstalled = true
+                )
+            }
+        }
+        combined.values.toList()
     }
 
     /**
-     * Pushes the active game (.brick, .svg, ROMs, live CPU state, EEPROM, LCD style)
-     * directly into the watch's internal flash storage over Wearable ChannelClient.
+     * Pushes the active game (.brick, .svg, ROMs, live CPU state, EEPROM, LCD style, and Phone Wi-Fi IP)
+     * directly into the watch's internal flash storage over Wearable ChannelClient and/or Direct Wi-Fi TCP.
      */
     suspend fun syncGameToWatches(
         entry: BrickGameEntry,
@@ -313,40 +401,51 @@ class WearSyncManager(private val context: Context) {
         targetNodeId: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            val bundleZip = repo.buildWearSyncBundle(entry, prefs, liveStateBytes)
+            val sizeKb = (bundleZip.size / 1024).coerceAtLeast(1)
+
+            // Direct Wi-Fi / Network TCP target
+            if (targetNodeId != null && targetNodeId.startsWith("net:")) {
+                NetworkMirrorServer.broadcastBundle(bundleZip, targetNodeId)
+                return@runCatching "Pushed ${entry.displayName} ($sizeKb KB) over Wi-Fi/Network"
+            }
+
+            var sentCount = 0
+            val sentNames = mutableListOf<String>()
+
+            if (targetNodeId == null && NetworkMirrorServer.connectedClientCount() > 0) {
+                NetworkMirrorServer.broadcastBundle(bundleZip)
+                sentCount += NetworkMirrorServer.connectedClientCount()
+                sentNames.add("Wi-Fi Watch")
+            }
+
             val watches = queryPairedWatches()
             val targets = if (targetNodeId != null) {
                 watches.filter { it.nodeId == targetNodeId }
             } else {
                 watches
             }
-            if (targets.isEmpty()) {
-                throw IllegalStateException("No paired Wear OS watch connected")
-            }
-
-            val bundleZip = repo.buildWearSyncBundle(entry, prefs, liveStateBytes)
-            val channelClient = Wearable.getChannelClient(context)
-            var sentCount = 0
-            for (watch in targets) {
-                runCatching {
-                    val channel = channelClient.openChannel(watch.nodeId, PATH_SYNC_BUNDLE).await()
-                    val out = channelClient.getOutputStream(channel).await()
-                    out.use { it.write(bundleZip) }
-                    channelClient.close(channel).await()
-                    sentCount++
+            if (targets.isNotEmpty()) {
+                val channelClient = Wearable.getChannelClient(context)
+                for (watch in targets) {
+                    runCatching {
+                        val channel = channelClient.openChannel(watch.nodeId, PATH_SYNC_BUNDLE).await()
+                        val out = channelClient.getOutputStream(channel).await()
+                        out.use { it.write(bundleZip) }
+                        channelClient.close(channel).await()
+                        sentCount++
+                        sentNames.add(watch.displayName)
+                    }
                 }
             }
+
             if (sentCount == 0) {
-                throw IllegalStateException("Could not push ROM bundle to paired watch")
+                throw IllegalStateException("No Wear OS watch connected via Bluetooth, Wi-Fi, or Cloud Sync")
             }
-            val names = targets.joinToString(", ") { it.displayName }
-            val sizeKb = (bundleZip.size / 1024).coerceAtLeast(1)
-            "Pushed ${entry.displayName} ($sizeKb KB) to $names internal storage"
+            "Pushed ${entry.displayName} ($sizeKb KB) to ${sentNames.joinToString(", ")}"
         }
     }
 
-    /**
-     * Triggers Wear OS RemoteActivityHelper install prompt on watches without the companion app.
-     */
     suspend fun triggerRemoteInstallPrompt(nodeId: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val helper = RemoteActivityHelper(context, Executors.newSingleThreadExecutor())
@@ -358,16 +457,12 @@ class WearSyncManager(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    /**
-     * Extracts the embedded signed Wear OS companion APK (res/raw/android_wear_micro_apk.apk)
-     * to a FileProvider-shared cache file so the user can beam/install it straight onto any paired watch.
-     */
     fun createShareEmbeddedWearApkIntent(): Intent? {
         return runCatching {
             val resId = context.resources.getIdentifier("android_wear_micro_apk", "raw", context.packageName)
             if (resId == 0) return null
             val outDir = File(context.cacheDir, "wear_apk_export").apply { mkdirs() }
-            val outFile = File(outDir, "BrickEmuPy-WearOS-v1.6.0-signed.apk")
+            val outFile = File(outDir, "BrickEmuPy-WearOS-v1.7.0-signed.apk")
             context.resources.openRawResource(resId).use { input ->
                 outFile.outputStream().use { output -> input.copyTo(output) }
             }

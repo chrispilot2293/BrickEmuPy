@@ -10,5 +10,6 @@ class BrickEmuApp : Application() {
         if (!Python.isStarted()) {
             Python.start(AndroidPlatform(this))
         }
+        com.brickemupy.android.wearsync.NetworkMirrorServer.start(this)
     }
 }

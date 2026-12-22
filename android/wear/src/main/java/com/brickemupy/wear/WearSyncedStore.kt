@@ -168,6 +168,10 @@ class WearSyncedStore(private val context: Context) {
         get() = prefs.getString("active_game_id", null)
         set(value) = prefs.edit().putString("active_game_id", value).apply()
 
+    var lastPhoneNetworkHost: String?
+        get() = prefs.getString("last_phone_network_host", null)
+        set(value) = prefs.edit().putString("last_phone_network_host", value).apply()
+
     var lcdStyle: LcdStyleConfig
         get() = prefs.getString("lcd_style", null)?.let {
             runCatching { json.decodeFromString<LcdStyleConfig>(it) }.getOrNull()
@@ -235,6 +239,9 @@ class WearSyncedStore(private val context: Context) {
         manifestObj["fullScreenLcd"]?.jsonPrimitive?.booleanOrNull?.let { fs ->
             // Respect user's phone setting if explicitly synced, while preserving watch usability
             if (fs) fullScreenLcdMode = true
+        }
+        manifestObj["phoneNetworkHost"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { host ->
+            lastPhoneNetworkHost = host
         }
         activeGameId = id
         return id
