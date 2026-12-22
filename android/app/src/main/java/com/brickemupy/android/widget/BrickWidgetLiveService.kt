@@ -36,6 +36,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -44,9 +46,9 @@ import java.util.concurrent.atomic.AtomicLong
  * Streamlined Real-Time Home Screen Widget Service:
  *  - Drives continuous live LCD updates (~6.5 FPS, deduplicated via lastPushedVram) & 44.1 kHz audio
  *    using single-layout partiallyUpdateAppWidget() so BroadcastReceiver button PendingIntents NEVER break.
- *  - Exposes direct in-process dispatchButtonPressDirect / applyMuteDirect for zero-latency widget clicks.
- *  - Automatically yields the Python GIL when MainActivity is foreground or PhoneWearMirrorService is
- *    streaming to Wear OS (mirroring those live VRAM frames straight into matching widgets!).
+ *  - COMPLETELY tears down all widget Python CPU & AudioEngine threads whenever MainActivity is in
+ *    the foreground or PhoneWearMirrorService is active, protected by a Mutex so there is ZERO
+ *    CPython GIL contention, ZERO competing AudioTrack threads, and ZERO main-app lag!
  */
 class BrickWidgetLiveService : Service() {
 
@@ -71,11 +73,8 @@ class BrickWidgetLiveService : Service() {
         @Volatile
         private var wearMirrorActive: Boolean = false
 
-        /**
-         * Direct in-process button dispatch from BrickWidgetProvider's BroadcastReceiver — avoids
-         * Android 14–16 PendingIntent.getForegroundService restrictions entirely!
-         */
         fun dispatchButtonPressDirect(appWidgetId: Int, buttonId: String): Boolean {
+            if (mainAppForeground) return false
             val svc = activeInstance ?: return false
             if (wearMirrorActive && PhoneWearMirrorHub.dispatchRemoteInput("PULSE:$buttonId")) {
                 return true
@@ -93,7 +92,7 @@ class BrickWidgetLiveService : Service() {
         }
 
         fun startOrSync(context: Context, appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID) {
-            if (!hasAnyWidgets(context)) return
+            if (mainAppForeground || !hasAnyWidgets(context)) return
             val intent = Intent(context.applicationContext, BrickWidgetLiveService::class.java).apply {
                 action = ACTION_START_OR_SYNC
                 if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
@@ -123,14 +122,19 @@ class BrickWidgetLiveService : Service() {
             runCatching { context.applicationContext.startService(intent) }
         }
 
+        /**
+         * Called immediately when MainActivity enters foreground: marks mainAppForeground=true and
+         * completely shuts down all widget Python + AudioEngine threads so MainActivity has 100%
+         * exclusive access to CPython's GIL and Android's audio mixer with zero lag!
+         */
         fun pauseForMainApp(context: Context) {
             mainAppForeground = true
-            activeInstance?.pauseAllRuntimes(persist = true)
+            activeInstance?.yieldCompletelyForForeground()
         }
 
         fun resumeAfterMainApp(context: Context) {
             mainAppForeground = false
-            if (!hasAnyWidgets(context)) return
+            if (wearMirrorActive || !hasAnyWidgets(context)) return
             val intent = Intent(context.applicationContext, BrickWidgetLiveService::class.java).apply {
                 action = ACTION_RESUME_AFTER_MAIN_APP
             }
@@ -142,15 +146,17 @@ class BrickWidgetLiveService : Service() {
             if (!hasAnyWidgets(context)) return
             val svc = activeInstance
             if (active) {
-                svc?.pauseAllRuntimes(persist = true)
-            } else if (svc != null) {
-                svc.onWearMirrorEnded()
-            } else {
-                val intent = Intent(context.applicationContext, BrickWidgetLiveService::class.java).apply {
-                    action = ACTION_WEAR_MIRROR_STATE
-                    putExtra(EXTRA_MIRROR_ACTIVE, false)
+                svc?.yieldCompletelyForForeground()
+            } else if (!mainAppForeground) {
+                if (svc != null) {
+                    svc.scheduleSyncAndStart()
+                } else {
+                    val intent = Intent(context.applicationContext, BrickWidgetLiveService::class.java).apply {
+                        action = ACTION_WEAR_MIRROR_STATE
+                        putExtra(EXTRA_MIRROR_ACTIVE, false)
+                    }
+                    launchService(context, intent)
                 }
-                launchService(context, intent)
             }
         }
 
@@ -186,6 +192,7 @@ class BrickWidgetLiveService : Service() {
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val runtimeMutex = Mutex()
     private val runtimes = ConcurrentHashMap<Int, WidgetRuntime>()
     private val screenOn = AtomicBoolean(true)
     @Volatile
@@ -212,14 +219,12 @@ class BrickWidgetLiveService : Service() {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOn.set(false)
-                    pauseAllRuntimes(persist = true)
-                    updateWakeLock()
+                    yieldCompletelyForForeground()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     screenOn.set(true)
                     if (shouldEmulateLocally()) {
-                        resumeAllRuntimes(reloadFromDisk = false)
-                        updateWakeLock()
+                        scheduleSyncAndStart()
                     }
                 }
             }
@@ -256,7 +261,7 @@ class BrickWidgetLiveService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        if (hasAnyWidgets(applicationContext)) {
+        if (!mainAppForeground && hasAnyWidgets(applicationContext)) {
             startOrSync(applicationContext)
         }
     }
@@ -273,25 +278,24 @@ class BrickWidgetLiveService : Service() {
 
         when (action) {
             ACTION_STOP_SERVICE -> {
-                stopAllRuntimes(persist = true)
+                scope.launch {
+                    runtimeMutex.withLock { stopAllRuntimesLocked(persist = true) }
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_PAUSE_FOR_MAIN_APP -> {
-                pauseAllRuntimes(persist = true)
+                yieldCompletelyForForeground()
             }
             ACTION_WEAR_MIRROR_STATE -> {
                 val active = intent?.getBooleanExtra(EXTRA_MIRROR_ACTIVE, false) ?: false
                 wearMirrorActive = active
-                if (active) pauseAllRuntimes(persist = true) else onWearMirrorEnded()
+                if (active) yieldCompletelyForForeground() else scheduleSyncAndStart()
             }
             ACTION_RESUME_AFTER_MAIN_APP -> {
-                scope.launch {
-                    syncActiveWidgets(forceRebuildId = AppWidgetManager.INVALID_APPWIDGET_ID)
-                    if (shouldEmulateLocally()) {
-                        resumeAllRuntimes(reloadFromDisk = true)
-                    }
+                if (shouldEmulateLocally()) {
+                    scheduleSyncAndStart(forceRebuildAll = true)
                 }
             }
             ACTION_WIDGET_DELETED -> {
@@ -306,26 +310,53 @@ class BrickWidgetLiveService : Service() {
                 updateNotification()
             }
             ACTION_START_OR_SYNC -> {
-                scope.launch {
-                    syncActiveWidgets(forceRebuildId = targetId)
+                if (shouldEmulateLocally()) {
+                    scheduleSyncAndStart(forceRebuildId = targetId)
                 }
             }
         }
         return START_STICKY
     }
 
-    private fun onWearMirrorEnded() {
-        if (!shouldEmulateLocally()) return
+    /**
+     * Immediately stops every running widget Python CPU thread and AudioEngine thread so zero
+     * background threads compete with MainActivity or waste battery while screen is off.
+     */
+    private fun yieldCompletelyForForeground() {
+        // Instantly mute & signal Python threads to stop even before mutex acquisition
+        for (rt in runtimes.values) {
+            rt.audioEngine.setMuted(true)
+            rt.audioEngine.reset()
+            rt.bridge.pause()
+        }
+        updateWakeLock()
         scope.launch {
-            syncActiveWidgets(forceRebuildId = AppWidgetManager.INVALID_APPWIDGET_ID)
-            if (shouldEmulateLocally()) {
-                resumeAllRuntimes(reloadFromDisk = true)
+            runtimeMutex.withLock {
+                if (!shouldEmulateLocally()) {
+                    stopAllRuntimesLocked(persist = true)
+                }
+            }
+        }
+    }
+
+    private fun scheduleSyncAndStart(
+        forceRebuildId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
+        forceRebuildAll: Boolean = false
+    ) {
+        scope.launch {
+            runtimeMutex.withLock {
+                if (!shouldEmulateLocally()) {
+                    stopAllRuntimesLocked(persist = false)
+                    return@withLock
+                }
+                syncActiveWidgetsLocked(forceRebuildId, forceRebuildAll)
             }
         }
     }
 
     private fun handleDirectButtonPress(rt: WidgetRuntime, buttonId: String) {
         scope.launch {
+            if (!shouldEmulateLocally()) return@launch
             if (!screenOn.get()) screenOn.set(true)
             rt.bridge.resume()
             rt.audioEngine.setMuted(globalMuted || !rt.soundEnabled)
@@ -355,42 +386,63 @@ class BrickWidgetLiveService : Service() {
     }
 
     private fun handleWidgetDeleted(appWidgetId: Int) {
-        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            stopRuntime(appWidgetId, persist = false)
-        }
-        if (!hasAnyWidgets(this)) {
-            stopAllRuntimes(persist = false)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        scope.launch {
+            runtimeMutex.withLock {
+                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    stopRuntimeLocked(appWidgetId, persist = false)
+                }
+                if (!hasAnyWidgets(this@BrickWidgetLiveService)) {
+                    stopAllRuntimesLocked(persist = false)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
         }
     }
 
-    private suspend fun syncActiveWidgets(forceRebuildId: Int) {
+    private suspend fun syncActiveWidgetsLocked(forceRebuildId: Int, forceRebuildAll: Boolean) {
+        if (!shouldEmulateLocally()) {
+            stopAllRuntimesLocked(persist = false)
+            return
+        }
         val mgr = AppWidgetManager.getInstance(applicationContext)
         val ids = mgr.getAppWidgetIds(ComponentName(applicationContext, BrickWidgetProvider::class.java))
         if (ids.isEmpty()) {
-            stopAllRuntimes(persist = true)
+            stopAllRuntimesLocked(persist = true)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
         val validSet = ids.toSet()
         for (existingId in runtimes.keys.toList()) {
-            if (existingId !in validSet) stopRuntime(existingId, persist = true)
+            if (existingId !in validSet) stopRuntimeLocked(existingId, persist = true)
         }
-        for (id in ids) {
-            if (id == forceRebuildId) stopRuntime(id, persist = true)
-            ensureWidgetStarted(id)
+        // Only emulate the primary widget live to guarantee at most ONE Python CPU thread ever runs
+        val liveIds = ids.take(1)
+        for (id in liveIds) {
+            if (!shouldEmulateLocally()) {
+                stopAllRuntimesLocked(persist = false)
+                return
+            }
+            if (forceRebuildAll || id == forceRebuildId) {
+                stopRuntimeLocked(id, persist = false)
+            }
+            ensureWidgetStartedLocked(id)
         }
         updateNotification()
     }
 
-    private suspend fun ensureWidgetStarted(appWidgetId: Int) {
+    private suspend fun ensureWidgetStartedLocked(appWidgetId: Int) {
+        if (!shouldEmulateLocally()) return
         val existing = runtimes[appWidgetId]
         val cfg = WidgetPreferences.load(applicationContext, appWidgetId)
         val prefs = runCatching { SettingsStore(applicationContext).stateFlow.first() }.getOrNull() ?: return
+        // Re-check after suspend point — MainActivity may have resumed while reading prefs!
+        if (!shouldEmulateLocally()) return
+
         val repo = GameRepository(applicationContext)
         val catalog = runCatching { repo.loadCatalog(prefs) }.getOrDefault(emptyList())
+        if (!shouldEmulateLocally()) return
 
         val targetGame = catalog.firstOrNull { it.id == cfg?.gameId && it.isPlayable }
             ?: catalog.firstOrNull { it.id == prefs.lastGameId && it.isPlayable }
@@ -418,13 +470,22 @@ class BrickWidgetLiveService : Service() {
                 scene = existing.scene,
                 vramOverride = existing.lastVram
             )
+            if (shouldEmulateLocally()) {
+                existing.audioEngine.setMuted(globalMuted || !existing.soundEnabled || prefs.audioMuted)
+                existing.bridge.resume()
+            }
             updateWakeLock()
             return
         }
 
-        if (existing != null) stopRuntime(appWidgetId, persist = true)
+        if (existing != null) stopRuntimeLocked(appWidgetId, persist = true)
 
         val prepared = runCatching { repo.prepareSession(targetGame, prefs) }.getOrNull() ?: return
+        if (!shouldEmulateLocally()) {
+            prepared.svgScene.recycle()
+            return
+        }
+
         val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(prepared.svgScene, effectiveCfg.fullScreenLcd)
         val savedState = repo.loadStateBytes(targetGame.id)
         val initialVram = repo.loadVramSnapshot(targetGame.id)
@@ -453,7 +514,6 @@ class BrickWidgetLiveService : Service() {
         runtimes[appWidgetId] = runtime
         updateWakeLock()
 
-        // Push complete framed layout with broadcast PendingIntents once
         BrickWidgetProvider.renderAndPushWidget(
             context = applicationContext,
             appWidgetManager = mgr,
@@ -463,6 +523,11 @@ class BrickWidgetLiveService : Service() {
             scene = prepared.svgScene,
             vramOverride = initialVram
         )
+
+        if (!shouldEmulateLocally()) {
+            stopRuntimeLocked(appWidgetId, persist = false)
+            return
+        }
 
         bridge.startSession(
             configJson = prepared.resolvedConfigJson,
@@ -526,42 +591,7 @@ class BrickWidgetLiveService : Service() {
         }
     }
 
-    private fun pauseAllRuntimes(persist: Boolean) {
-        val repo = GameRepository(applicationContext)
-        for (rt in runtimes.values) {
-            rt.bridge.pause()
-            rt.audioEngine.setMuted(true)
-            rt.audioEngine.reset()
-            if (persist) {
-                scope.launch {
-                    rt.bridge.exportStateBytes()?.let { repo.saveStateBytes(rt.gameId, it) }
-                    rt.lastVram?.let { repo.saveVramSnapshot(rt.gameId, it) }
-                }
-            }
-        }
-        updateWakeLock()
-    }
-
-    private fun resumeAllRuntimes(reloadFromDisk: Boolean) {
-        val repo = GameRepository(applicationContext)
-        scope.launch {
-            val prefs = runCatching { SettingsStore(applicationContext).stateFlow.first() }.getOrNull()
-            for (rt in runtimes.values) {
-                if (prefs != null) {
-                    rt.lcdStyle = prefs.lcdStyle
-                    rt.audioEngine.setVolume(prefs.audioVolume)
-                }
-                if (reloadFromDisk) {
-                    repo.loadStateBytes(rt.gameId)?.let { rt.bridge.importStateBytes(it) }
-                }
-                rt.audioEngine.setMuted(globalMuted || !rt.soundEnabled || (prefs?.audioMuted ?: false))
-                rt.bridge.resume()
-            }
-            updateWakeLock()
-        }
-    }
-
-    private fun stopRuntime(appWidgetId: Int, persist: Boolean) {
+    private fun stopRuntimeLocked(appWidgetId: Int, persist: Boolean) {
         val rt = runtimes.remove(appWidgetId) ?: return
         if (persist) {
             val repo = GameRepository(applicationContext)
@@ -576,8 +606,8 @@ class BrickWidgetLiveService : Service() {
         updateWakeLock()
     }
 
-    private fun stopAllRuntimes(persist: Boolean) {
-        for (id in runtimes.keys.toList()) stopRuntime(id, persist = persist)
+    private fun stopAllRuntimesLocked(persist: Boolean) {
+        for (id in runtimes.keys.toList()) stopRuntimeLocked(id, persist = persist)
         updateWakeLock()
     }
 
@@ -585,7 +615,7 @@ class BrickWidgetLiveService : Service() {
         if (activeInstance === this) activeInstance = null
         PhoneWearMirrorHub.registerVramMirrorObserver(null)
         runCatching { unregisterReceiver(screenReceiver) }
-        stopAllRuntimes(persist = true)
+        for (id in runtimes.keys.toList()) stopRuntimeLocked(id, persist = true)
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
         scope.cancel()
@@ -610,7 +640,7 @@ class BrickWidgetLiveService : Service() {
     private fun buildNotification(): Notification {
         val activeNames = runtimes.values.map { it.gameTitle }.distinct().take(2).joinToString(", ")
         val title = if (activeNames.isNotEmpty()) "Live Widget: $activeNames" else "BrickEmuPy Live Widget"
-        val text = if (globalMuted) "Running in real time • Audio muted" else "Updating in real time • Auto-pauses when screen is off"
+        val text = if (globalMuted) "Running in real time • Audio muted" else "Updating in real time • Auto-pauses while app is open"
         val openPi = PendingIntent.getActivity(
             this,
             101,

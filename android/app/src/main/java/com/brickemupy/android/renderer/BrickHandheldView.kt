@@ -225,7 +225,7 @@ class BrickHandheldView(context: Context) : View(context) {
         val s = scene ?: return
         if (width <= 0 || height <= 0) return
 
-        // Round Wear OS Full-Screen Circular Arc Icon mode (edge-to-edge LCD + curved bezel icons!)
+        // Round Wear OS Full-Screen Circular Arc Icon mode (true-edge icons + corner-to-edge LCD!)
         if (fullScreenLcdMode && circularArcIconsMode && s.circularLayout != null) {
             dstRect.set(0f, 0f, width.toFloat(), height.toFloat())
             s.drawWatchFaceScene(
@@ -238,8 +238,8 @@ class BrickHandheldView(context: Context) : View(context) {
                 ambientPixelColor = Color.WHITE,
                 wrapIconsInArc = true,
                 fillCircularBackground = true,
-                topInsetFrac = 0.085f,
-                bottomInsetFrac = 0.145f,
+                topInsetFrac = 0f,
+                bottomInsetFrac = 0f,
                 useSegmentOpacities = true
             )
             return

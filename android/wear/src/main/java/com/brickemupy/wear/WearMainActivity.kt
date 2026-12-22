@@ -118,22 +118,29 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private var connectedPhoneNodeId: String? = null
     @Volatile
     private var lastVramSaveMs: Long = 0L
+    @Volatile
+    private var lastAmbientRedrawMs: Long = 0L
 
     private var transportModeState by mutableStateOf(WatchTransportMode.LOCAL)
     private var isAmbientState by mutableStateOf(false)
     private var burnInProtection by mutableStateOf(false)
     private var ambientTick by mutableIntStateOf(0)
+    private var ambientVramTick by mutableIntStateOf(0)
 
     private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
             isAmbientState = true
             burnInProtection = ambientDetails.burnInProtectionRequired
             ambientTick++
+            // Mute speaker while wrist is down, but keep live VRAM updating in real time if enabled!
+            audioEngine.setMuted(true)
             audioEngine.reset()
-            if (isLiveMirrorActive) {
-                stopPhoneMirrorSessionAsync()
-            } else {
-                bridge.pause()
+            if (!store.liveAodRefresh) {
+                if (isLiveMirrorActive) {
+                    stopPhoneMirrorSessionAsync()
+                } else {
+                    bridge.pause()
+                }
             }
             val id = currentItem?.id
             val vram = latestVram
@@ -147,12 +154,16 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
         override fun onUpdateAmbient() {
             ambientTick++
+            ambientVramTick++
         }
 
         override fun onExitAmbient() {
             isAmbientState = false
+            audioEngine.setMuted(store.audioMuted)
             if (isLiveMirrorActive) {
-                ioScope.launch { startPhoneMirrorSession() }
+                if (!store.liveAodRefresh || (!networkClient.isConnected() && connectedPhoneNodeId == null)) {
+                    ioScope.launch { startPhoneMirrorSession() }
+                }
             } else {
                 bridge.resume()
             }
@@ -204,11 +215,22 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         }
     }
 
+    private fun notifyAmbientFrameIfNeeded(nowMs: Long) {
+        if (isAmbientState && store.liveAodRefresh && (nowMs - lastAmbientRedrawMs >= 300L)) {
+            lastAmbientRedrawMs = nowMs
+            runOnUiThread { ambientVramTick++ }
+        }
+    }
+
     private fun handleIncomingLiveVram(data: ByteArray) {
         if (!isLiveMirrorActive || data.isEmpty()) return
         latestVram = data
-        viewRef?.get()?.updateVram(data)
         val now = SystemClock.uptimeMillis()
+        if (isAmbientState) {
+            notifyAmbientFrameIfNeeded(now)
+        } else {
+            viewRef?.get()?.updateVram(data)
+        }
         val gameId = currentItem?.id
         if (gameId != null && now - lastVramSaveMs > 2500L) {
             lastVramSaveMs = now
@@ -221,7 +243,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     }
 
     private fun handleIncomingLiveAudio(data: ByteArray) {
-        if (!isLiveMirrorActive || store.audioMuted || data.isEmpty()) return
+        if (!isLiveMirrorActive || isAmbientState || store.audioMuted || data.isEmpty()) return
         val decoded = AudioEngine.WireCodec.decode(data)
         if (decoded.isNotEmpty()) {
             audioEngine.submitBatch(decoded)
@@ -399,6 +421,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var swipeControls by remember { mutableStateOf(store.swipeControlsEnabled) }
         var wfFullScreen by remember { mutableStateOf(store.watchFaceFullScreenLcd) }
         var wfArcIcons by remember { mutableStateOf(store.watchFaceArcIcons) }
+        var liveAodRefresh by remember { mutableStateOf(store.liveAodRefresh) }
         var wfAodColorId by remember { mutableStateOf(store.watchFaceAodColorId) }
         var muted by remember { mutableStateOf(store.audioMuted) }
         var showMenu by remember { mutableStateOf(false) }
@@ -573,6 +596,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             if (isAmbientState) {
                 val prepared = activePrepared
                 val tick = ambientTick
+                val liveFrameTick = ambientVramTick
                 val is24h = DateFormat.is24HourFormat(this@WearMainActivity)
                 val nowStr = remember(tick, is24h) {
                     LocalTime.now().format(DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm"))
@@ -586,19 +610,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         .fillMaxSize()
                         .background(Color.Black)
                 ) {
-                    Text(
-                        text = nowStr,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(aodPixelColor),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 12.dp)
-                    )
                     if (prepared != null) {
                         Canvas(
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            // Subscribe to liveFrameTick so AMOLED AOD animates in real time!
+                            @Suppress("UNUSED_VARIABLE")
+                            val triggerRedraw = liveFrameTick
                             drawIntoCanvas { c ->
                                 prepared.svgScene.drawWatchFaceScene(
                                     canvas = c.nativeCanvas,
@@ -612,12 +630,21 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                     burnInShiftY = shiftY,
                                     wrapIconsInArc = wfArcIcons,
                                     fillCircularBackground = false,
-                                    topInsetFrac = 0.14f,
-                                    bottomInsetFrac = 0.06f
+                                    topInsetFrac = 0.095f,
+                                    bottomInsetFrac = 0f
                                 )
                             }
                         }
                     }
+                    Text(
+                        text = nowStr,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(aodPixelColor),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 6.dp)
+                    )
                 }
             } else if (showMenu) {
                 WearQuickMenu(
@@ -628,6 +655,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     swipeControls = swipeControls,
                     wfFullScreen = wfFullScreen,
                     wfArcIcons = wfArcIcons,
+                    liveAodRefresh = liveAodRefresh,
                     wfAodColorLabel = store.aodColorDisplayName(wfAodColorId),
                     muted = muted,
                     onToggleLiveMirror = {
@@ -662,6 +690,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         wfArcIcons = next
                         store.watchFaceArcIcons = next
                         BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                    },
+                    onToggleLiveAod = {
+                        val next = !liveAodRefresh
+                        liveAodRefresh = next
+                        store.liveAodRefresh = next
                     },
                     onCycleWatchFaceAodColor = {
                         wfAodColorId = store.cycleWatchFaceAodColor()
@@ -750,47 +783,69 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         onDispose { viewRef = null }
                     }
 
-                    // Transparent Display Gesture Surface when Swipe Controls are enabled:
+                    // Transparent Display Gesture Surface (always active in pure Arc Icon mode or when Swipe Controls are ON):
                     //   Swipe Right       -> A (move icon select forward)
                     //   Single Tap        -> B (select / confirm)
                     //   Swipe Left        -> C (cancel / exit menu)
                     //   Two-Finger Tap    -> A + C (sound / combo)
                     //   2-Finger 2x Tap   -> A + B (pause / clock set)
-                    if (swipeControls) {
+                    //   Long Press (550ms)-> Open Watch Quick Menu
+                    if (swipeControls || useCircularFill) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(top = 24.dp, bottom = 38.dp)
-                                .pointerInput(btnA, btnB, btnC, liveMirror) {
+                                .padding(
+                                    top = if (useCircularFill) 0.dp else 24.dp,
+                                    bottom = if (useCircularFill) 0.dp else 38.dp
+                                )
+                                .pointerInput(btnA, btnB, btnC, liveMirror, useCircularFill) {
                                     val swipeMinPx = 34.dp.toPx()
                                     val tapMaxMovePx = 22.dp.toPx()
                                     val doubleTwoFingerWindowMs = 320L
+                                    val longPressMs = 550L
                                     var lastTwoFingerUpMs = 0L
                                     var pendingTwoFingerJob: Job? = null
 
                                     awaitEachGesture {
                                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                                         val startPos = firstDown.position
+                                        val downMs = SystemClock.uptimeMillis()
                                         var lastPos = startPos
                                         var maxPointers = 1
                                         var maxMove = 0f
+                                        var longPressTriggered = false
+
+                                        val longPressJob = scope.launch {
+                                            delay(longPressMs)
+                                            if (maxPointers == 1 && maxMove <= tapMaxMovePx) {
+                                                longPressTriggered = true
+                                                pulseHaptic(doublePulse = true)
+                                                showMenu = true
+                                            }
+                                        }
 
                                         while (true) {
                                             val event = awaitPointerEvent()
                                             val pressedCount = event.changes.count { it.pressed }
                                             if (pressedCount > maxPointers) {
                                                 maxPointers = pressedCount
+                                                if (maxPointers >= 2) longPressJob.cancel()
                                             }
                                             event.changes.firstOrNull { it.id == firstDown.id }?.let { ch ->
                                                 lastPos = ch.position
                                                 val dist = (lastPos - startPos).getDistance()
-                                                if (dist > maxMove) maxMove = dist
+                                                if (dist > maxMove) {
+                                                    maxMove = dist
+                                                    if (maxMove > tapMaxMovePx) longPressJob.cancel()
+                                                }
                                             }
                                             if (maxPointers >= 2 || maxMove > viewConfiguration.touchSlop) {
                                                 event.changes.forEach { it.consume() }
                                             }
                                             if (pressedCount == 0) break
                                         }
+                                        longPressJob.cancel()
+                                        if (longPressTriggered) return@awaitEachGesture
 
                                         val upMs = SystemClock.uptimeMillis()
                                         if (maxPointers >= 2) {
@@ -808,7 +863,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                                     comboActiveButtons(btnA, btnC, "A + C")
                                                 }
                                             }
-                                        } else {
+                                        } else if (upMs - downMs < longPressMs) {
                                             val dx = lastPos.x - startPos.x
                                             val dy = lastPos.y - startPos.y
                                             when {
@@ -828,38 +883,85 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         )
                     }
 
-                    // Compact Top Menu Pill showing LIVE Mirror vs LOCAL status
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 4.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0xBB161D1B))
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    awaitFirstDown()
-                                    waitForUpOrCancellation()?.let { showMenu = true }
+                    // Top Menu Pill & Bottom Overlay Buttons are HIDDEN when Arc Edge Icons are enabled
+                    // so the LCD & curved edge icons fill 100% of the round display (long-press opens Menu!)
+                    if (!useCircularFill) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xBB161D1B))
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown()
+                                        waitForUpOrCancellation()?.let { showMenu = true }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = WearIcons.Menu,
+                                    contentDescription = "Menu",
+                                    tint = if (liveMirror) Color(0xFF7CFFB2) else Color(0xFF8FF7E4),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = (if (liveMirror) transportModeState.shortBadge.ifEmpty { "LIVE • " } else "") + prepared.item.displayName,
+                                    fontSize = 10.sp,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        // Tactile Bottom Controls Row for Watch Play
+                        val quickBtns = remember(prepared.buttonIds) {
+                            selectWatchButtons(prepared.buttonIds)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            quickBtns.forEach { btnId ->
+                                var pressed by remember(btnId) { mutableStateOf(false) }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(width = 40.dp, height = 30.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (pressed) Color(0xFF4ED8C0) else Color(0xCC263330)
+                                        )
+                                        .pointerInput(btnId, liveMirror) {
+                                            awaitEachGesture {
+                                                awaitFirstDown(requireUnconsumed = false)
+                                                pressed = true
+                                                pressActiveButton(btnId)
+                                                waitForUpOrCancellation()
+                                                pressed = false
+                                                releaseActiveButton(btnId)
+                                            }
+                                        }
+                                ) {
+                                    Text(
+                                        text = ControlDefaults.friendlyLabel(btnId).take(4),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (pressed) Color.Black else Color.White,
+                                        maxLines = 1
+                                    )
                                 }
                             }
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = WearIcons.Menu,
-                                contentDescription = "Menu",
-                                tint = if (liveMirror) Color(0xFF7CFFB2) else Color(0xFF8FF7E4),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = (if (liveMirror) transportModeState.shortBadge.ifEmpty { "LIVE • " } else "") + prepared.item.displayName,
-                                fontSize = 10.sp,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                     }
 
@@ -867,11 +969,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     gestureHud?.let { hud ->
                         Box(
                             modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 26.dp)
+                                .align(Alignment.Center)
                                 .clip(RoundedCornerShape(50))
-                                .background(Color(0xCC0D201B))
-                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                .background(Color(0xAA0D201B))
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
                             Text(
                                 text = hud,
@@ -879,50 +980,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF7CFFB2)
                             )
-                        }
-                    }
-
-                    // Tactile Bottom Controls Row for Watch Play
-                    val quickBtns = remember(prepared.buttonIds) {
-                        selectWatchButtons(prepared.buttonIds)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        quickBtns.forEach { btnId ->
-                            var pressed by remember(btnId) { mutableStateOf(false) }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(width = 40.dp, height = 30.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (pressed) Color(0xFF4ED8C0) else Color(0xCC263330)
-                                    )
-                                    .pointerInput(btnId, liveMirror) {
-                                        awaitEachGesture {
-                                            awaitFirstDown(requireUnconsumed = false)
-                                            pressed = true
-                                            pressActiveButton(btnId)
-                                            waitForUpOrCancellation()
-                                            pressed = false
-                                            releaseActiveButton(btnId)
-                                        }
-                                    }
-                            ) {
-                                Text(
-                                    text = ControlDefaults.friendlyLabel(btnId).take(4),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (pressed) Color.Black else Color.White,
-                                    maxLines = 1
-                                )
-                            }
                         }
                     }
                 } else {
@@ -978,11 +1035,15 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     override fun onVram(vram: ByteArray) {
                         if (!isLiveMirrorActive) {
                             latestVram = vram
-                            viewRef?.get()?.updateVram(vram)
+                            if (isAmbientState) {
+                                notifyAmbientFrameIfNeeded(SystemClock.uptimeMillis())
+                            } else {
+                                viewRef?.get()?.updateVram(vram)
+                            }
                         }
                     }
                     override fun onAudioBatch(packedEvents: ByteArray) {
-                        if (!isLiveMirrorActive) audioEngine.submitBatch(packedEvents)
+                        if (!isLiveMirrorActive && !isAmbientState) audioEngine.submitBatch(packedEvents)
                     }
                     override fun onAudioReset() {
                         audioEngine.reset()
@@ -1074,6 +1135,7 @@ private fun WearQuickMenu(
     swipeControls: Boolean,
     wfFullScreen: Boolean,
     wfArcIcons: Boolean,
+    liveAodRefresh: Boolean,
     wfAodColorLabel: String,
     muted: Boolean,
     onToggleLiveMirror: () -> Unit,
@@ -1081,6 +1143,7 @@ private fun WearQuickMenu(
     onToggleFullScreen: () -> Unit,
     onToggleWatchFaceShell: () -> Unit,
     onToggleArcIcons: () -> Unit,
+    onToggleLiveAod: () -> Unit,
     onCycleWatchFaceAodColor: () -> Unit,
     onToggleMute: () -> Unit,
     onSyncToPhone: () -> Unit,
@@ -1126,10 +1189,10 @@ private fun WearQuickMenu(
                 )
             }
         }
-        if (swipeControls) {
+        if (swipeControls || wfArcIcons) {
             item {
                 Text(
-                    text = "→ A • Tap B • ← C\n2-Tap A+C • 2×2-Tap A+B",
+                    text = "→ A • Tap B • ← C • Hold = Menu\n2-Tap A+C • 2×2-Tap A+B",
                     fontSize = 9.sp,
                     color = Color(0xFF9EC4BC),
                     textAlign = TextAlign.Center,
@@ -1151,6 +1214,11 @@ private fun WearQuickMenu(
         item {
             FilledTonalButton(onClick = onToggleArcIcons, modifier = Modifier.fillMaxWidth()) {
                 Text(if (wfArcIcons) "Arc Edge Icons: ON" else "Arc Edge Icons: OFF", fontSize = 11.sp)
+            }
+        }
+        item {
+            FilledTonalButton(onClick = onToggleLiveAod, modifier = Modifier.fillMaxWidth()) {
+                Text(if (liveAodRefresh) "Live AOD Refresh: ON" else "Live AOD Refresh: OFF", fontSize = 11.sp)
             }
         }
         item {

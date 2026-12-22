@@ -101,8 +101,8 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
                     ambientPixelColor = Color.WHITE,
                     wrapIconsInArc = arcIcons,
                     fillCircularBackground = fillCircle,
-                    topInsetFrac = 0.095f,
-                    bottomInsetFrac = 0.165f
+                    topInsetFrac = 0.085f,
+                    bottomInsetFrac = 0.135f
                 )
 
                 // Inverted AMOLED AOD: active pixels + curved arc icons in pure opaque white on
@@ -120,8 +120,8 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
                     ambientPixelColor = Color.WHITE,
                     wrapIconsInArc = arcIcons,
                     fillCircularBackground = false,
-                    topInsetFrac = 0.105f,
-                    bottomInsetFrac = 0.055f
+                    topInsetFrac = 0.085f,
+                    bottomInsetFrac = 0f
                 )
             } finally {
                 prepared.svgScene.recycle()

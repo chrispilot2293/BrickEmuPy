@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.brickemupy.android.widget.BrickWidgetLiveService.pauseForMainApp(applicationContext)
         enableEdgeToEdge()
 
         handleViewIntent(intent)

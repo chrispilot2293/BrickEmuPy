@@ -605,20 +605,36 @@ class BrickSvgScene(
             canvas.drawCircle(cx, cy, radius - strokePaint.strokeWidth * 0.5f, strokePaint)
         }
 
-        // 2. Compute smooth circular arc placements for top & bottom status icons
-        val iconTargetSize = (diameter * 0.068f).coerceIn(14f, 36f)
-        val topInsetPx = diameter * topInsetFrac.coerceIn(0.03f, 0.22f)
-        val bottomInsetPx = diameter * bottomInsetFrac.coerceIn(0.03f, 0.22f)
-        val yTopMin = (drawBounds.centerY() - radius) + topInsetPx + iconTargetSize * 0.58f
-        val yBotMax = (drawBounds.centerY() + radius) - bottomInsetPx - iconTargetSize * 0.58f
+        // 2. Place top & bottom status icons along the TRUE outer circular bezel edge
+        val mat = layout.matrixBounds
+        val matW = mat.width().coerceAtLeast(1f)
+        val matH = mat.height().coerceAtLeast(1f)
+        val matAspect = matW / matH
 
-        val arcRx = radius * 0.80f
-        val topRy = (cy - yTopMin).coerceIn(radius * 0.42f, arcRx)
-        val botRy = (yBotMax - cy).coerceIn(radius * 0.42f, arcRx)
+        val iconTargetSize = (diameter * 0.068f).coerceIn(15f, 34f)
+        val edgePad = diameter * 0.010f
+        val trueArcR = (radius - iconTargetSize * 0.54f - edgePad).coerceAtLeast(radius * 0.72f)
 
+        val topInsetPx = diameter * topInsetFrac.coerceIn(0f, 0.22f)
+        val bottomInsetPx = diameter * bottomInsetFrac.coerceIn(0f, 0.22f)
+        val yTopMin = (drawBounds.centerY() - radius) + topInsetPx + iconTargetSize * 0.54f + edgePad
+        val yBotMax = (drawBounds.centerY() + radius) - bottomInsetPx - iconTargetSize * 0.54f - edgePad
+
+        val arcRx = trueArcR
+        val topRy = (cy - yTopMin).coerceIn(radius * 0.45f, trueArcR)
+        val botRy = (yBotMax - cy).coerceIn(radius * 0.45f, trueArcR)
+
+        // Choose crescent angular span matching the LCD aspect ratio so icons hug the true upper/lower
+        // arcs cleanly while leaving the full corner-to-corner center open for the expanded LCD!
+        val halfSpanDeg = if (matAspect >= 1.35f) 44f else 34f
         val placedIconRects = ArrayList<RectF>(layout.topIcons.size + layout.bottomIcons.size)
 
-        fun computeArcPositions(icons: List<LcdSegment>, startDeg: Float, endDeg: Float, ry: Float): List<Triple<LcdSegment, Float, Float>> {
+        fun computeArcPositions(
+            icons: List<LcdSegment>,
+            startDeg: Float,
+            endDeg: Float,
+            ry: Float
+        ): List<Triple<LcdSegment, Float, Float>> {
             val n = icons.size
             if (n == 0) return emptyList()
             val out = ArrayList<Triple<LcdSegment, Float, Float>>(n)
@@ -629,44 +645,38 @@ class BrickSvgScene(
                 val ix = cx + arcRx * cos(rad).toFloat()
                 val iy = cy + ry * sin(rad).toFloat()
                 out.add(Triple(icons[i], ix, iy))
-                val half = iconTargetSize * 0.56f
+                val half = iconTargetSize * 0.50f
                 placedIconRects.add(RectF(ix - half, iy - half, ix + half, iy + half))
             }
             return out
         }
 
-        // Top arc: left (-142 deg) -> top center (-90 deg) -> right (-38 deg)
-        val topPlacements = computeArcPositions(layout.topIcons, -142f, -38f, topRy)
-        // Bottom arc: left (+142 deg) -> bottom center (+90 deg) -> right (+38 deg)
-        val botPlacements = computeArcPositions(layout.bottomIcons, 142f, 38f, botRy)
+        // Top true-edge arc: left -> 12 o'clock -> right
+        val topPlacements = computeArcPositions(layout.topIcons, -90f - halfSpanDeg, -90f + halfSpanDeg, topRy)
+        // Bottom true-edge arc: left -> 6 o'clock -> right
+        val botPlacements = computeArcPositions(layout.bottomIcons, 90f + halfSpanDeg, 90f - halfSpanDeg, botRy)
 
-        // 3. Compute largest collision-free center rectangle for the dot-matrix grid
-        val mat = layout.matrixBounds
-        val matW = mat.width().coerceAtLeast(1f)
-        val matH = mat.height().coerceAtLeast(1f)
-        val matAspect = matW / matH
+        // 3. Expand the central Dot-Matrix LCD until its 4 corners reach the full circular display edges!
+        val safeTopY = (drawBounds.centerY() - radius) + topInsetPx + if (layout.topIcons.isNotEmpty()) iconTargetSize * 0.95f else edgePad
+        val safeBotY = (drawBounds.centerY() + radius) - bottomInsetPx - if (layout.bottomIcons.isNotEmpty()) iconTargetSize * 0.95f else edgePad
+        val matCy = if (topInsetFrac == 0f && bottomInsetFrac == 0f) cy else (safeTopY + safeBotY) * 0.5f
 
-        val safeTopY = (if (layout.topIcons.isNotEmpty()) (cy - topRy) + iconTargetSize * 0.72f else yTopMin)
-        val safeBotY = (if (layout.bottomIcons.isNotEmpty()) (cy + botRy) - iconTargetSize * 0.72f else yBotMax)
-        val matCy = (safeTopY + safeBotY) * 0.5f
-        val maxMatH = (safeBotY - safeTopY).coerceAtLeast(diameter * 0.25f)
-        val maxMatW = diameter * 0.88f
-
-        var drawW = min(maxMatW, maxMatH * matAspect)
-        var drawH = drawW / matAspect
-
-        // Ensure all 4 corners stay safely inside the circular bezel (91% radius) and clear of every arc icon
-        val cornerLimitR = radius * 0.90f
+        val cornerLimitR = radius * 0.985f
         val dyOffset = kotlin.math.abs(matCy - cy)
-        val maxCornerDist = sqrt((drawW * 0.5f) * (drawW * 0.5f) + (dyOffset + drawH * 0.5f) * (dyOffset + drawH * 0.5f))
-        if (maxCornerDist > cornerLimitR && maxCornerDist > 1f) {
-            val shrink = cornerLimitR / maxCornerDist
-            drawW *= shrink
-            drawH *= shrink
-        }
+        // Closed-form maximum rectangle of aspect `matAspect` centered at (cx, matCy) whose 4 corners
+        // touch the circular bezel at `cornerLimitR`:
+        //   (matAspect * hh)^2 + (hh + dyOffset)^2 = cornerLimitR^2
+        val qa = matAspect * matAspect + 1f
+        val qb = 2f * dyOffset
+        val qc = dyOffset * dyOffset - cornerLimitR * cornerLimitR
+        val disc = (qb * qb - 4f * qa * qc).coerceAtLeast(0f)
+        val maxHalfHFromCircle = ((-qb + sqrt(disc)) / (2f * qa)).coerceAtLeast(diameter * 0.15f)
 
-        // Iteratively check clearance against every placed arc icon so there is always a crisp gap
-        val gap = diameter * 0.015f
+        var drawH = (maxHalfHFromCircle * 2f).coerceAtMost((safeBotY - safeTopY).coerceAtLeast(diameter * 0.25f))
+        var drawW = drawH * matAspect
+
+        // Gentle collision refinement only if any icon box slightly touches the expanded LCD rect
+        val gap = diameter * 0.008f
         val matRect = RectF()
         for (attempt in 0 until 8) {
             matRect.set(
@@ -685,8 +695,8 @@ class BrickSvgScene(
                 }
             }
             if (!collides) break
-            drawW *= 0.93f
-            drawH *= 0.93f
+            drawW *= 0.96f
+            drawH *= 0.96f
         }
         matRect.set(
             cx - drawW * 0.5f,

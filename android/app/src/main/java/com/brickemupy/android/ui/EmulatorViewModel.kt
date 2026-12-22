@@ -420,15 +420,12 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         val active = _uiState.value.activeGame
         val prefs = _uiState.value.prefs
 
-        // Promote background foreground service SYNCHRONOUSLY while MainActivity is still in its
-        // foreground lifecycle window so live widgets & Wear mirror continue updating in real time!
+        // Promote background foreground service synchronously while MainActivity is still foreground
         val hasNetworkWatch = PhoneWearMirrorHub.hasMirrorWatches()
         val mirrorNode = PhoneWearMirrorHub.activeMirrorNodes().firstOrNull()
         if (hasNetworkWatch) {
             BrickWidgetLiveService.setWearMirrorActive(appContext, true)
             PhoneWearMirrorService.startForWatch(appContext, mirrorNode ?: "network")
-        } else if (BrickWidgetLiveService.hasAnyWidgets(appContext)) {
-            BrickWidgetLiveService.resumeAfterMainApp(appContext)
         }
 
         viewModelScope.launch(Dispatchers.IO) {

@@ -86,6 +86,13 @@ class WearSyncedStore(private val context: Context) {
         set(value) = prefs.edit().putBoolean("wf_fill_circle", value).apply()
 
     /**
+     * Keeps inverted AMOLED Always-On Display refreshing live in real time (~3 FPS) while dimmed.
+     */
+    var liveAodRefresh: Boolean
+        get() = prefs.getBoolean("live_aod_refresh", true)
+        set(value) = prefs.edit().putBoolean("live_aod_refresh", value).apply()
+
+    /**
      * Inverted AMOLED Always-On Display active pixel color mode:
      * "white" | "selected" | "cyan" | "mint" | "amber" | "pink"
      */
