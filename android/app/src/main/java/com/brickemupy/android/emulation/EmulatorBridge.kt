@@ -25,7 +25,8 @@ class EmulatorBridge(private val context: Context) {
         configJson: String,
         callbacks: EmulatorCallbacks,
         autoSyncClock: Boolean = true,
-        initialStateBytes: ByteArray? = null
+        initialStateBytes: ByteArray? = null,
+        targetFps: Int = 60
     ): Boolean {
         stopSession()
         val py = ensurePython()
@@ -35,7 +36,8 @@ class EmulatorBridge(private val context: Context) {
             configJson,
             callbacks,
             autoSyncClock,
-            initialStateBytes
+            initialStateBytes,
+            targetFps
         )
         activeSession.set(session)
         session.callAttr("start")

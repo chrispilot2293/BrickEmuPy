@@ -138,10 +138,12 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         viewModel.onActivityPaused()
+        com.brickemupy.android.widget.BrickWidgetLiveService.resumeAfterMainApp(applicationContext)
     }
 
     override fun onResume() {
         super.onResume()
+        com.brickemupy.android.widget.BrickWidgetLiveService.pauseForMainApp(applicationContext)
         viewModel.onActivityResumed()
     }
 

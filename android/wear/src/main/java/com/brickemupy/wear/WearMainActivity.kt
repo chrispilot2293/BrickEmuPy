@@ -215,7 +215,8 @@ class WearMainActivity : ComponentActivity() {
                             }
                         },
                         autoSyncClock = true,
-                        initialStateBytes = prepared.initialStateBytes
+                        initialStateBytes = prepared.initialStateBytes,
+                        targetFps = 24
                     )
                 }
                 if (oldScene != null && oldScene !== prepared.svgScene) {
@@ -240,7 +241,7 @@ class WearMainActivity : ComponentActivity() {
                 fullScreenLcd = store.fullScreenLcdMode
                 val target = list.firstOrNull { it.id == syncedId }
                 if (target != null) {
-                    statusBanner = "Synced: ${target.displayName}"
+                    statusBanner = "Saved to watch: ${target.displayName}"
                     loadWearGame(target)
                 }
             }
@@ -291,7 +292,7 @@ class WearMainActivity : ComponentActivity() {
             } else {
                 val prepared = activePrepared
                 if (prepared != null && !loading) {
-                    // Edge-to-edge 60 FPS LCD / Handheld View
+                    // Edge-to-edge low-latency LCD / Handheld View running from local watch flash
                     AndroidView(
                         modifier = Modifier
                             .fillMaxSize()
@@ -303,6 +304,7 @@ class WearMainActivity : ComponentActivity() {
                             ),
                         factory = { ctx ->
                             BrickHandheldView(ctx).apply {
+                                lowPowerWatchMode = true
                                 onButtonPressed = { id ->
                                     pulseHaptic()
                                     bridge.pressButton(id)
@@ -312,6 +314,7 @@ class WearMainActivity : ComponentActivity() {
                             }
                         },
                         update = { view ->
+                            view.lowPowerWatchMode = true
                             view.lcdStyle = store.lcdStyle
                             view.fullScreenLcdMode = fullScreenLcd
                             view.controlSettings = GlobalControlSettings(directFaceplateTouch = !fullScreenLcd)

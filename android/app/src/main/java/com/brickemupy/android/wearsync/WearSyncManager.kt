@@ -116,7 +116,8 @@ class WearSyncManager(private val context: Context) {
                 throw IllegalStateException("Could not stream bundle to paired watch")
             }
             val names = targets.joinToString(", ") { it.displayName }
-            "Synced ${entry.displayName} + live state to $names"
+            val sizeKb = (bundleZip.size / 1024).coerceAtLeast(1)
+            "Pushed ${entry.displayName} ($sizeKb KB) to $names internal storage"
         }
     }
 
@@ -143,7 +144,7 @@ class WearSyncManager(private val context: Context) {
             val resId = context.resources.getIdentifier("android_wear_micro_apk", "raw", context.packageName)
             if (resId == 0) return null
             val outDir = File(context.cacheDir, "wear_apk_export").apply { mkdirs() }
-            val outFile = File(outDir, "BrickEmuPy-WearOS-v1.2.0-signed.apk")
+            val outFile = File(outDir, "BrickEmuPy-WearOS-v1.3.0-signed.apk")
             context.resources.openRawResource(resId).use { input ->
                 outFile.outputStream().use { output -> input.copyTo(output) }
             }

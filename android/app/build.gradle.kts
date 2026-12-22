@@ -92,8 +92,8 @@ val embedWearCompanionApk by tasks.registering {
         File(xmlDir, "android_wear_micro_apk.xml").writeText(
             """<?xml version="1.0" encoding="utf-8"?>
 <wearableApp package="com.brickemupy.android">
-    <versionCode>3</versionCode>
-    <versionName>1.2.0</versionName>
+    <versionCode>4</versionCode>
+    <versionName>1.3.0</versionName>
     <rawPathResId>android_wear_micro_apk</rawPathResId>
 </wearableApp>
 """
@@ -109,8 +109,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -185,6 +185,7 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         }
         dex {
             useLegacyPackaging = true
@@ -255,6 +256,11 @@ dependencies {
     implementation("com.google.android.gms:play-services-wearable:19.0.0")
     implementation("androidx.wear:wear-remote-interactions:1.2.0")
     implementation("com.caverock:androidsvg-aar:1.4")
+
+    // Native Wireless ADB Pairing (Android 11+ TLS 1.3 + SPAKE2) & Direct Wear OS APK Installer
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

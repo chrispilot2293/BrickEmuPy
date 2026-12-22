@@ -41,7 +41,7 @@ _AUDIO_BATCH_FLUSH_THRESHOLD = 40 * 128  # flush after 128 events (~16-32ms at h
 class AndroidEmulatorSession:
     """Thread-based Android wrapper around BrickEmuPy's unmodified CPU cores & peripherals."""
 
-    def __init__(self, config_json: str, callbacks, auto_sync_clock: bool = True):
+    def __init__(self, config_json: str, callbacks, auto_sync_clock: bool = True, target_fps: int = 60):
         self._config = json.loads(config_json)
         self._callbacks = callbacks
         self._cmd_queue = queue.Queue()
@@ -56,6 +56,11 @@ class AndroidEmulatorSession:
         self._initial_state_bytes = None
         self._state_lock = threading.Lock()
         self._pending_import_state = None
+
+        self._target_fps = max(5, min(60, int(target_fps)))
+        self._display_update_ns = 1_000_000_000.0 / float(self._target_fps)
+        self._last_vram = None
+        self._vram_settle_frames = 0
 
         self._base_cycle_time_ns = 1e9 / float(self._config["clock"])
         self._cycle_time_ns = self._base_cycle_time_ns
@@ -198,13 +203,21 @@ class AndroidEmulatorSession:
             _unpack_and_apply_state(self._initial_state_bytes, self._config, self._cpu, self._peripherals)
             self._initial_state_bytes = None
 
-    def _emit_vram(self):
+    def _emit_vram(self, force: bool = False):
         vram = self._cpu.get_VRAM()
         if isinstance(vram, (bytes, bytearray)):
             payload = bytes(vram)
         else:
             payload = bytes(int(b) & 0xFF for b in vram)
-        self._callbacks.onVram(payload)
+
+        if force or payload != self._last_vram:
+            self._last_vram = payload
+            # Emit a few follow-up frames so liquid-crystal motion blur settles cleanly
+            self._vram_settle_frames = 14 if self._target_fps >= 45 else 4
+            self._callbacks.onVram(payload)
+        elif self._vram_settle_frames > 0:
+            self._vram_settle_frames -= 1
+            self._callbacks.onVram(payload)
 
     def _reset_timing(self):
         now = perf_counter_ns()
@@ -225,17 +238,18 @@ class AndroidEmulatorSession:
                 self._paused = True
                 self._reset_audio()
                 self._flush_eeprom()
-                self._emit_vram()
+                self._emit_vram(force=True)
             elif op == CMD_RESUME:
                 self._paused = False
                 self._reset_audio()
                 self._reset_timing()
+                self._emit_vram(force=True)
             elif op == CMD_RESET:
                 self._reset_audio()
                 self._cpu.reset()
                 self._clock_sync.reset()
                 self._reset_timing()
-                self._emit_vram()
+                self._emit_vram(force=True)
             elif op == CMD_SPEED:
                 self._reset_audio()
                 self._cycle_time_ns = self._base_cycle_time_ns * cmd[1]
@@ -268,10 +282,13 @@ class AndroidEmulatorSession:
         self._last_clock_poll_ns = self._start_ns
         self._reset_timing()
         self._callbacks.onReady()
+        self._emit_vram(force=True)
 
         cpu_clock = self._cpu.clock
         emit_clock = self._interconnect.emit_clock
+        has_clock_devices = bool(self._interconnect._clock_devices)
         perf_ns = perf_counter_ns
+        display_update_ns = self._display_update_ns
 
         try:
             while self._running:
@@ -285,32 +302,57 @@ class AndroidEmulatorSession:
                         _unpack_and_apply_state(pending_state, self._config, self._cpu, self._peripherals)
                     self._reset_audio()
                     self._reset_timing()
-                    self._emit_vram()
+                    self._emit_vram(force=True)
 
                 if self._paused:
-                    sleep(0.012)
+                    sleep(0.015)
                     continue
 
                 ns = perf_ns()
                 next_display = self._next_display
                 cycle_time = self._cycle_time_ns
+                last_tick = self._last_tick
 
-                # Keep self._last_tick updated on EVERY instruction so high-rate
-                # toggle/DAC cores (SPLB32, SPL81408, PinTogglingSound, SPL0X) receive
-                # cycle-accurate audio timestamps!
-                with self._state_lock:
-                    while ns > self._last_tick and ns < next_display:
-                        cycles = cpu_clock()
-                        self._last_tick += cycles * cycle_time
-                        emit_clock(cycles)
-                        ns = perf_ns()
+                # Run up to the current wall clock or next display tick without calling perf_ns()
+                # on every instruction (checked every 64 instructions instead -> ~98% fewer syscalls),
+                # while keeping self._last_tick updated per instruction for exact SPLB32 audio timing!
+                target_tick = ns if ns < next_display else next_display
+                max_slice_end = last_tick + 6_000_000.0  # cap slice to 6 ms so inputs stay crisp
+                if target_tick > max_slice_end:
+                    target_tick = max_slice_end
+
+                if last_tick < target_tick:
+                    step_count = 0
+                    with self._state_lock:
+                        if has_clock_devices:
+                            while last_tick < target_tick:
+                                cycles = cpu_clock()
+                                last_tick += cycles * cycle_time
+                                self._last_tick = last_tick
+                                emit_clock(cycles)
+                                step_count += 1
+                                if (step_count & 63) == 0:
+                                    ns = perf_ns()
+                                    if ns >= next_display:
+                                        break
+                        else:
+                            while last_tick < target_tick:
+                                cycles = cpu_clock()
+                                last_tick += cycles * cycle_time
+                                self._last_tick = last_tick
+                                step_count += 1
+                                if (step_count & 63) == 0:
+                                    ns = perf_ns()
+                                    if ns >= next_display:
+                                        break
+                    ns = perf_ns()
 
                 self._flush_audio()
 
                 if ns >= next_display:
-                    self._next_display = next_display + DISPLAY_UPDATE_NS
+                    self._next_display = next_display + display_update_ns
                     if ns - self._next_display > CYCLE_SKIP_TIMEOUT_NS:
-                        self._next_display = ns + DISPLAY_UPDATE_NS
+                        self._next_display = ns + display_update_ns
                     self._emit_vram()
 
                     # Poll automatic Android clock/date alignment at ~1 Hz
@@ -319,8 +361,8 @@ class AndroidEmulatorSession:
                         self._clock_sync.poll_auto_sync(self._cpu, (ns - self._start_ns) / 1e9)
                 elif self._last_tick > ns:
                     sleep_sec = (self._last_tick - ns) / 1e9
-                    if sleep_sec > 0.0005:
-                        sleep(min(sleep_sec, 0.015))
+                    if sleep_sec > 0.0008:
+                        sleep(min(sleep_sec, 0.016))
 
                 if (ns - self._last_tick) > CYCLE_SKIP_TIMEOUT_NS:
                     self._last_tick = ns
@@ -436,8 +478,14 @@ def create_session(
     callbacks,
     auto_sync_clock: bool = True,
     initial_state_bytes=None,
+    target_fps: int = 60,
 ) -> AndroidEmulatorSession:
-    sess = AndroidEmulatorSession(config_json, callbacks, auto_sync_clock=auto_sync_clock)
+    sess = AndroidEmulatorSession(
+        config_json,
+        callbacks,
+        auto_sync_clock=auto_sync_clock,
+        target_fps=target_fps,
+    )
     if initial_state_bytes:
         sess.set_initial_state(bytes(initial_state_bytes))
     return sess

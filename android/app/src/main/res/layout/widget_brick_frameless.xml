@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent">
+
+    <!-- Frameless full-device SVG handheld rendered at exact widget aspect ratio -->
+    <ImageView
+        android:id="@+id/widget_device_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@string/widget_device_cd"
+        android:scaleType="fitXY" />
+
+    <!-- Direct LCD screen tap area (opens full BrickEmuPy app) -->
+    <FrameLayout
+        android:id="@+id/svg_lcd_wrap"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+        <ImageView
+            android:id="@+id/svg_lcd_hit"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="@string/widget_open_app_cd" />
+    </FrameLayout>
+
+    <!-- Up to 16 transparent hitbox overlays positioned 1:1 over the SVG handheld's drawn buttons -->
+    <FrameLayout android:id="@+id/svg_btn_wrap_0" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_0" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 1" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_1" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_1" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 2" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_2" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_2" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 3" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_3" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_3" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 4" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_4" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_4" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 5" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_5" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_5" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 6" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_6" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_6" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 7" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_7" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_7" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 8" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_8" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_8" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 9" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_9" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_9" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 10" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_10" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_10" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 11" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_11" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_11" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 12" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_12" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_12" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 13" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_13" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_13" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 14" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_14" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_14" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 15" />
+    </FrameLayout>
+    <FrameLayout android:id="@+id/svg_btn_wrap_15" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <ImageView android:id="@+id/svg_btn_hit_15" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?android:attr/selectableItemBackgroundBorderless" android:clickable="true" android:contentDescription="Button 16" />
+    </FrameLayout>
+
+</FrameLayout>

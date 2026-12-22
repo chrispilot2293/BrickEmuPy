@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Watch
+import androidx.compose.material.icons.rounded.Wifi
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -65,6 +66,7 @@ import com.brickemupy.android.model.ControlShape
 import com.brickemupy.android.model.HapticStrength
 import com.brickemupy.android.ui.EmulatorUiState
 import com.brickemupy.android.ui.EmulatorViewModel
+import com.brickemupy.android.ui.components.WearAdbInstallDialog
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -80,6 +82,7 @@ fun ControlsScreen(
     val profile = uiState.activeControlProfile
     var renamingButtonId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var showWearAdbWizard by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -414,10 +417,10 @@ fun ControlsScreen(
                                     }
                                     if (!watch.isCompanionInstalled) {
                                         FilledTonalButton(
-                                            onClick = { viewModel.triggerRemoteWatchInstall(watch.nodeId) },
+                                            onClick = { showWearAdbWizard = true },
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
-                                            Text("Prompt Install")
+                                            Text("Direct Install")
                                         }
                                     }
                                 }
@@ -427,14 +430,25 @@ fun ControlsScreen(
 
                     Spacer(Modifier.height(6.dp))
                     SettingToggleRow(
-                        title = "Auto-Sync ROM & Live State to Watch",
-                        subtitle = "Automatically sends active ROM, EEPROM, LCD colors, and state to connected watches on pause",
+                        title = "Auto-Push ROM & State to Watch Storage",
+                        subtitle = "Automatically copies active ROM, SVG, EEPROM, LCD colors, and state directly to watch internal storage on pause",
                         checked = uiState.prefs.autoSyncWearOs,
                         onCheckedChange = { viewModel.setAutoSyncWearOs(it) }
                     )
 
                     Spacer(Modifier.height(8.dp))
                     Button(
+                        onClick = { showWearAdbWizard = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Direct Install to Watch (Wireless ADB)")
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    FilledTonalButton(
                         onClick = { viewModel.syncActiveGameToWatch() },
                         enabled = uiState.activeGame != null && !uiState.isSyncingToWatch,
                         modifier = Modifier.fillMaxWidth(),
@@ -443,7 +457,7 @@ fun ControlsScreen(
                         Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (uiState.isSyncingToWatch) "Syncing ROM & State…" else "Sync Active ROM & State to Watch"
+                            if (uiState.isSyncingToWatch) "Pushing ROM to Watch Storage…" else "Push ROM & State to Watch Storage"
                         )
                     }
 
@@ -455,7 +469,7 @@ fun ControlsScreen(
                     ) {
                         Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Install / Share Embedded Watch APK")
+                        Text("Export / Share Embedded Watch APK")
                     }
                 }
             }
@@ -587,6 +601,18 @@ fun ControlsScreen(
             dismissButton = {
                 TextButton(onClick = { renamingButtonId = null }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showWearAdbWizard) {
+        WearAdbInstallDialog(
+            onDismiss = { showWearAdbWizard = false },
+            onInstallSucceeded = {
+                viewModel.refreshPairedWatches()
+                if (uiState.activeGame != null) {
+                    viewModel.syncActiveGameToWatch()
                 }
             }
         )

@@ -2,6 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".BrickEmuApp"
@@ -50,7 +56,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Home Screen Handheld Widget Provider (full device SVG UI + live LCD + quick buttons) -->
+        <!-- Home Screen Handheld Widget Provider (full device SVG UI + live LCD + frameless SVG controls) -->
         <receiver
             android:name=".widget.BrickWidgetProvider"
             android:exported="true"
@@ -59,11 +65,18 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.brickemupy.android.widget.ACTION_WIDGET_BUTTON" />
                 <action android:name="com.brickemupy.android.widget.ACTION_WIDGET_REFRESH" />
+                <action android:name="com.brickemupy.android.widget.ACTION_WIDGET_TOGGLE_MUTE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/brick_appwidget_info" />
         </receiver>
+
+        <!-- Real-Time Live Home Screen Widget Emulation + Audio Foreground Service -->
+        <service
+            android:name=".widget.BrickWidgetLiveService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- Wearable Data Layer listener receiving state updates & sync requests from paired Wear OS watches -->
         <service

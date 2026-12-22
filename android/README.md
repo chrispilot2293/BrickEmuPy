@@ -22,10 +22,14 @@ Native Android port of [BrickEmuPy](https://github.com/azya52/BrickEmuPy) built 
 - **Native Low-Latency Audio**: 44.1 kHz Kotlin `AudioTrack` port of BrickEmuPy's piezo synthesizer with cycle-accurate SPLB32/toggle batching, volume control, and quick mute.
 - **Android System Clock & Date Alignment**: Automatically synchronizes emulated watch/clock/virtual-pet devices with the Android system time and date on boot and on demand.
 - **Full-Screen LCD Mode (Phone & Wear OS)**: Toggle between the full handheld casing SVG and an expanded edge-to-edge LCD view that fills the screen width on both Android phones and Wear OS watches.
-- **Interactive Home Screen Widgets**: Choose any loaded/playable ROM from the widget configuration screen to pin its full handheld device SVG UI and live LCD directly onto your Android home screen with quick controls and tap-to-play launch.
-- **Integrated Wear OS Companion App (`:wear`)**:
-  - Same `applicationId` (`com.brickemupy.android`) and release signing key, packaged both as a standalone Wear OS APK (`armeabi-v7a` + `arm64-v8a`) and embedded inside the phone APK (`res/raw/android_wear_micro_apk.apk`) with Wearable Companion auto-install prompt and Wear APK export/share.
-  - Full bidirectional sync over Wearable Data Layer (`ChannelClient` + `MessageClient`): pushes ROM bundles (`.brick`, `.svg`, `.bin`, `.srom`), live compressed CPU+RAM+EEPROM state snapshots, and your active LCD color palette between phone and watch.
+- **Real-Time Live Home Screen Widgets with Audio & Frameless SVG Controls**:
+  - Choose any loaded/playable ROM from the widget selector to run live in real time on your home screen with 44.1 kHz piezo audio (automatically pauses when the screen turns off or when the main app is open).
+  - **Frameless SVG Controls Mode**: Float the handheld directly on your wallpaper with zero frame or separate button bar—every drawn button on the SVG casing is mapped 1:1 to a live touch hitbox, and tapping the LCD screen launches the full app.
+  - **Framed Mode**: Includes a live audio mute/unmute pill, refresh button, optional Full-Screen LCD mode, and quick bottom controls.
+- **Integrated Wear OS Companion App (`:wear`) & Direct Wireless ADB Installer**:
+  - Same `applicationId` (`com.brickemupy.android`) and release signing key, packaged both as a standalone Wear OS APK (`armeabi-v7a` + `arm64-v8a`) and embedded inside the phone APK (`res/raw/android_wear_micro_apk.apk`).
+  - **Built-In 3-Step Wireless ADB Installer**: Guides you through enabling Wireless Debugging on your watch, auto-scans Wi-Fi via mDNS, pairs via Android 11+ TLS 1.3 + SPAKE2 using the 6-digit pairing code, pushes and installs the embedded Watch APK directly over Wi-Fi, and launches BrickEmuPy on the watch—no PC or Google Play required.
+  - **Fast Local Watch Internal Storage Playback**: Pushes ROMs (`.brick`, `.svg`, `.bin`, `.srom`), compressed CPU+RAM+EEPROM state snapshots, and your LCD color palette directly into watch internal flash (zero streaming during play) with 24 FPS low-power watch rendering, cached ghost-segment layers, and a batched Python hot loop.
 
 ## Building from Source
 

@@ -63,7 +63,47 @@ class BrickSvgScene(
     private var cachedBodyBitmap: Bitmap? = null
     private var cachedReflectorKey: String? = null
     private var cachedOverlayBitmap: Bitmap? = null
+    private var cachedGhostBitmap: Bitmap? = null
+    private var cachedGhostKey: String? = null
     private val cachedOutputBitmaps = mutableMapOf<String, Bitmap>()
+
+    fun getGhostBitmap(targetWidth: Int, ghostColor: Int, ghostAlpha: Int): Bitmap? {
+        if (ghostAlpha <= 0 || viewBoxWidth <= 0f || viewBoxHeight <= 0f) return null
+        val safeW = targetWidth.coerceIn(240, 1400)
+        val key = "${safeW}_${ghostColor}_${ghostAlpha}"
+        cachedGhostBitmap?.let {
+            if (cachedGhostKey == key && !it.isRecycled) return it
+        }
+        val safeH = ((safeW * (viewBoxHeight / viewBoxWidth)).toInt()).coerceIn(240, 2048)
+        val bmp = runCatching { Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888) }.getOrNull()
+            ?: return null
+        val c = Canvas(bmp)
+        val scale = safeW.toFloat() / viewBoxWidth
+        c.scale(scale, scale)
+        val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.FILL
+            this.color = (ghostColor and 0x00FFFFFF) or (ghostAlpha shl 24)
+        }
+        val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            this.color = (ghostColor and 0x00FFFFFF) or (ghostAlpha shl 24)
+        }
+        for (seg in segments) {
+            for (prim in seg.primitives) {
+                if (prim.hasFill) c.drawPath(prim.path, fillP)
+                if (prim.hasStroke) {
+                    strokeP.strokeWidth = prim.strokeWidth
+                    strokeP.strokeCap = prim.strokeCap
+                    strokeP.strokeJoin = prim.strokeJoin
+                    c.drawPath(prim.path, strokeP)
+                }
+            }
+        }
+        cachedGhostBitmap?.recycle()
+        cachedGhostBitmap = bmp
+        cachedGhostKey = key
+        return bmp
+    }
 
     fun getBodyBitmap(targetWidth: Int, useCustomReflector: Boolean, reflectorColor: Int): Bitmap? {
         val key = "${targetWidth}_${useCustomReflector}_${reflectorColor}"
@@ -111,8 +151,25 @@ class BrickSvgScene(
     }
 
     /**
-     * Renders a complete static composite Bitmap (either full device SVG UI or full-width LCD mode)
-     * with live VRAM segments and selected LCD colors. Used by Android Home Screen Widgets.
+     * Computes the exact (leftPx, topPx, scale) transform used when fitting the handheld SVG into
+     * an output canvas of (outWidth, outHeight). Shared between renderCompositeBitmap and Frameless
+     * Home Screen Widget SVG button hitbox mapping so touch areas match the drawn buttons 1:1.
+     */
+    fun computeDeviceFitTransform(outWidth: Float, outHeight: Float): Triple<Float, Float, Float> {
+        val scale = min(
+            outWidth / viewBoxWidth.coerceAtLeast(1f),
+            outHeight / viewBoxHeight.coerceAtLeast(1f)
+        )
+        val drawW = viewBoxWidth * scale
+        val drawH = viewBoxHeight * scale
+        val left = (outWidth - drawW) * 0.5f
+        val top = (outHeight - drawH) * 0.5f
+        return Triple(left, top, scale)
+    }
+
+    /**
+     * Renders a complete composite Bitmap (either full device SVG UI or full-width LCD mode)
+     * with live VRAM segments and selected LCD colors. Used by live Android Home Screen Widgets.
      */
     fun renderCompositeBitmap(
         outWidth: Int,
@@ -123,8 +180,8 @@ class BrickSvgScene(
         dynamicPixelColor: Int? = null,
         dynamicReflectorColor: Int? = null
     ): Bitmap {
-        val safeW = outWidth.coerceIn(180, 900)
-        val safeH = outHeight.coerceIn(180, 1200)
+        val safeW = outWidth.coerceIn(160, 720)
+        val safeH = outHeight.coerceIn(160, 900)
         val bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
 
@@ -168,11 +225,7 @@ class BrickSvgScene(
             canvas.translate(left - src.left * scale, top - src.top * scale)
             canvas.scale(scale, scale)
         } else {
-            val scale = min(safeW / viewBoxWidth.coerceAtLeast(1f), safeH / viewBoxHeight.coerceAtLeast(1f))
-            val drawW = viewBoxWidth * scale
-            val drawH = viewBoxHeight * scale
-            val left = (safeW - drawW) * 0.5f
-            val top = (safeH - drawH) * 0.5f
+            val (left, top, scale) = computeDeviceFitTransform(safeW.toFloat(), safeH.toFloat())
             canvas.translate(left, top)
             canvas.scale(scale, scale)
 
@@ -187,20 +240,26 @@ class BrickSvgScene(
         val activeAlpha = (style.pixelContrast.coerceIn(0.4f, 1.0f) * 255f).toInt().coerceIn(0, 255)
         val shadowAlpha = (style.shadowOpacity * 255f).toInt().coerceIn(0, 255)
 
-        // Shadow pass
+        // Cached static ghost layer (1 bitmap blit)
+        if (ghostAlpha > 0) {
+            val ghostBmp = getGhostBitmap(safeW, ghostColor, ghostAlpha)
+            if (ghostBmp != null && !ghostBmp.isRecycled) {
+                canvas.drawBitmap(ghostBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
+            }
+        }
+
+        // Shadow pass (active segments only)
         if (style.shadowEnabled && style.shadowOffset > 0.05f && shadowAlpha > 0 && ramSize > 0) {
             canvas.save()
             canvas.translate(style.shadowOffset, style.shadowOffset)
+            val c = (shadowColor and 0x00FFFFFF) or (shadowAlpha shl 24)
+            fillPaint.color = c
+            strokePaint.color = c
             for (seg in segments) {
                 if (seg.ramByte < ramSize && ((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1) {
-                    val c = (shadowColor and 0x00FFFFFF) or (shadowAlpha shl 24)
                     for (prim in seg.primitives) {
-                        if (prim.hasFill) {
-                            fillPaint.color = c
-                            canvas.drawPath(prim.path, fillPaint)
-                        }
+                        if (prim.hasFill) canvas.drawPath(prim.path, fillPaint)
                         if (prim.hasStroke) {
-                            strokePaint.color = c
                             strokePaint.strokeWidth = prim.strokeWidth
                             strokePaint.strokeCap = prim.strokeCap
                             strokePaint.strokeJoin = prim.strokeJoin
@@ -212,28 +271,22 @@ class BrickSvgScene(
             canvas.restore()
         }
 
-        // Segments pass
-        for (seg in segments) {
-            val isOn = ramSize > 0 && seg.ramByte < ramSize &&
-                (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)
-            val colorInt = if (isOn) {
-                (activeColor and 0x00FFFFFF) or (activeAlpha shl 24)
-            } else if (ghostAlpha > 0) {
-                (ghostColor and 0x00FFFFFF) or (ghostAlpha shl 24)
-            } else {
-                continue
-            }
-            for (prim in seg.primitives) {
-                if (prim.hasFill) {
-                    fillPaint.color = colorInt
-                    canvas.drawPath(prim.path, fillPaint)
-                }
-                if (prim.hasStroke) {
-                    strokePaint.color = colorInt
-                    strokePaint.strokeWidth = prim.strokeWidth
-                    strokePaint.strokeCap = prim.strokeCap
-                    strokePaint.strokeJoin = prim.strokeJoin
-                    canvas.drawPath(prim.path, strokePaint)
+        // Active segments pass only
+        if (ramSize > 0) {
+            val colorInt = (activeColor and 0x00FFFFFF) or (activeAlpha shl 24)
+            fillPaint.color = colorInt
+            strokePaint.color = colorInt
+            for (seg in segments) {
+                if (seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)) {
+                    for (prim in seg.primitives) {
+                        if (prim.hasFill) canvas.drawPath(prim.path, fillPaint)
+                        if (prim.hasStroke) {
+                            strokePaint.strokeWidth = prim.strokeWidth
+                            strokePaint.strokeCap = prim.strokeCap
+                            strokePaint.strokeJoin = prim.strokeJoin
+                            canvas.drawPath(prim.path, strokePaint)
+                        }
+                    }
                 }
             }
         }
@@ -254,6 +307,8 @@ class BrickSvgScene(
         cachedBodyBitmap = null
         cachedOverlayBitmap?.recycle()
         cachedOverlayBitmap = null
+        cachedGhostBitmap?.recycle()
+        cachedGhostBitmap = null
         cachedOutputBitmaps.values.forEach { it.recycle() }
         cachedOutputBitmaps.clear()
     }
@@ -797,11 +852,13 @@ class BrickSvgScene(
 
 /**
  * Updates LCD segment opacities from raw VRAM bytes using authentic liquid-crystal motion blur.
+ * Returns true if at least one segment opacity changed (allowing callers to skip idle redraws).
  */
-fun BrickSvgScene.updateVramOpacities(vram: ByteArray, motionBlur: Float) {
+fun BrickSvgScene.updateVramOpacities(vram: ByteArray, motionBlur: Float): Boolean {
     val clampedBlur = motionBlur.coerceIn(0f, 0.94f)
     val step = (1f - clampedBlur) * (1f - clampedBlur)
     val ramSize = vram.size
+    var changed = false
     for (seg in segments) {
         val target = if (seg.ramByte < ramSize) {
             ((vram[seg.ramByte].toInt() ushr seg.ramBit) and 1).toFloat()
@@ -811,7 +868,12 @@ fun BrickSvgScene.updateVramOpacities(vram: ByteArray, motionBlur: Float) {
         val cur = seg.currentOpacity
         if (cur != target) {
             val delta = max(-step, min(step, target - cur))
-            seg.currentOpacity = (cur + delta).coerceIn(0f, 1f)
+            val next = (cur + delta).coerceIn(0f, 1f)
+            if (next != cur) {
+                seg.currentOpacity = next
+                changed = true
+            }
         }
     }
+    return changed
 }

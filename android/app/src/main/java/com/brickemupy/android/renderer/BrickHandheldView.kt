@@ -58,6 +58,18 @@ class BrickHandheldView(context: Context) : View(context) {
             }
         }
 
+    /**
+     * Enables ultra-fast Wear OS rendering: skips redundant drop-shadow double-pass, caps bitmap
+     * size to the watch screen width, and uses crisp low-blur segment transitions.
+     */
+    var lowPowerWatchMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     var onButtonPressed: ((String) -> Unit)? = null
     var onButtonReleased: ((String) -> Unit)? = null
 
@@ -125,8 +137,11 @@ class BrickHandheldView(context: Context) : View(context) {
 
     fun updateVram(vram: ByteArray) {
         val currentScene = scene ?: return
-        currentScene.updateVramOpacities(vram, lcdStyle.motionBlur)
-        postInvalidateOnAnimation()
+        val blur = if (lowPowerWatchMode) min(lcdStyle.motionBlur, 0.20f) else lcdStyle.motionBlur
+        val changed = currentScene.updateVramOpacities(vram, blur)
+        if (changed) {
+            postInvalidateOnAnimation()
+        }
     }
 
     fun updateSvgOutput(elementId: String, visible: Boolean) {
@@ -215,8 +230,12 @@ class BrickHandheldView(context: Context) : View(context) {
         val ghostColor = if (style.useCustomGhostColor) style.ghostPixelColor.toInt() else activeColor
         val shadowColor = style.shadowColor.toInt()
 
-        // High-res target width for cached body/overlay bitmaps
-        val bmpTargetWidth = (width * 1.4f).roundToInt().coerceIn(720, 1600)
+        // High-res target width for cached body/overlay/ghost bitmaps (compact on Wear OS)
+        val bmpTargetWidth = if (lowPowerWatchMode) {
+            width.coerceIn(280, 560)
+        } else {
+            (width * 1.4f).roundToInt().coerceIn(720, 1400)
+        }
 
         if (fullScreenLcdMode) {
             // Draw crisp edge-to-edge LCD reflector panel filling screen width
@@ -243,8 +262,17 @@ class BrickHandheldView(context: Context) : View(context) {
             }
         }
 
-        // 2. LCD Drop Shadow pass (behind active segments)
-        val shadowOffset = if (style.shadowEnabled) style.shadowOffset else 0f
+        // 2. Cached static Ghost Segments layer (1 bitmap blit instead of 200+ vector path draws!)
+        val ghostAlpha = (style.ghostOpacity * 255f).roundToInt().coerceIn(0, 120)
+        if (ghostAlpha > 0) {
+            val ghostBmp = s.getGhostBitmap(bmpTargetWidth, ghostColor, ghostAlpha)
+            if (ghostBmp != null && !ghostBmp.isRecycled) {
+                canvas.drawBitmap(ghostBmp, null, dstRect, bitmapPaint)
+            }
+        }
+
+        // 3. LCD Drop Shadow pass (behind active segments; skipped in low-power watch mode for max FPS)
+        val shadowOffset = if (!lowPowerWatchMode && style.shadowEnabled) style.shadowOffset else 0f
         if (shadowOffset > 0.05f && style.shadowOpacity > 0.005f) {
             canvas.save()
             canvas.translate(shadowOffset, shadowOffset)
@@ -259,20 +287,12 @@ class BrickHandheldView(context: Context) : View(context) {
             canvas.restore()
         }
 
-        // 3. LCD Segments (ghost + active pixel ink with selectable color)
-        val ghostAlpha = (style.ghostOpacity * 255f).roundToInt().coerceIn(0, 120)
+        // 4. Active LCD Segments only (skipping all inactive segments!)
         val contrast = style.pixelContrast.coerceIn(0.4f, 1.0f)
-
         for (seg in s.segments) {
             val o = seg.currentOpacity
+            if (o <= 0.004f) continue
             val smooth = o * o * (3f - 2f * o)
-
-            if (ghostAlpha > 0 && smooth < 0.99f) {
-                val gAlpha = ((1f - smooth) * ghostAlpha).roundToInt().coerceIn(0, 255)
-                if (gAlpha > 0) {
-                    drawSegmentPrimitives(canvas, seg, ghostColor, gAlpha)
-                }
-            }
             if (smooth > 0.004f) {
                 val aAlpha = (smooth * contrast * 255f).roundToInt().coerceIn(0, 255)
                 if (aAlpha > 0) {
