@@ -1,1 +1,1 @@
-46484d5d08b0ae2fbfa238fdc35aad71b8ea84a786f2f95f8d265d7fe8f04424  BrickEmuPy-Android-v1.0.0-signed.apk
+34921bb92360941415d6145a3f8b2bfb0d3b5230413e44d3c46b3d664e297e4b  BrickEmuPy-Android-v1.1.0-signed.apk
