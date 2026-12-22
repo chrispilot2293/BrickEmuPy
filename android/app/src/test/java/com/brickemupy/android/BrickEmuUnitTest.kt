@@ -133,7 +133,7 @@ class BrickEmuUnitTest {
     }
 
     @Test
-    fun wireCodec_roundTripsAndCompressesSplb32AudioBurst() {
+    fun wireCodec_compactsSplb32ToggleBurstToSingleExactSquareWaveEvent() {
         val count = 160
         val buf = java.nio.ByteBuffer.allocate(count * AudioEngine.EVENT_RECORD_BYTES)
             .order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -150,11 +150,24 @@ class BrickEmuUnitTest {
         val raw = buf.array()
         val encoded = AudioEngine.WireCodec.encode(raw)
         val decoded = AudioEngine.WireCodec.decode(encoded)
-        assertTrue("Expected lossless wire decode", raw.contentEquals(decoded))
         assertTrue(
-            "Expected significant compression for SPLB32 toggle burst: ${encoded.size} vs ${raw.size}",
-            encoded.size < raw.size / 2
+            "Expected >=100x compaction for SPLB32 2048Hz burst: ${encoded.size} vs ${raw.size}",
+            encoded.size <= 48
         )
+        assertEquals(AudioEngine.EVENT_RECORD_BYTES, decoded.size)
+        val decBuf = java.nio.ByteBuffer.wrap(decoded).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val ch = decBuf.int
+        val flags = decBuf.int
+        val freq = decBuf.double
+        val amp = decBuf.double
+        val startT = decBuf.double
+        val dur = decBuf.double
+        assertEquals(0, ch)
+        assertEquals(4, flags) // FLAG_SQUARE
+        assertTrue("Expected ~2048 Hz, got $freq", abs(freq - 2048.0) < 1.0)
+        assertTrue("Expected amp ~1.0, got $amp", abs(amp - 1.0) < 0.01)
+        assertTrue("Expected startT ~0.0, got $startT", abs(startT) < 0.001)
+        assertTrue("Expected dur ~${count / 4096.0}, got $dur", abs(dur - count / 4096.0) < 0.001)
     }
 
     @Test
@@ -198,6 +211,20 @@ class BrickEmuUnitTest {
 
         val dtector = ControlDefaults.resolveAbcButtons(listOf("btnA", "btnB", "btnC", "btnSensor"))
         assertEquals(Triple("btnA", "btnB", "btnC"), dtector)
+    }
+
+    @Test
+    fun resolveShellTapSensor_detectsAngelUminoMorinoAndDtector() {
+        assertEquals("screenFrame", ControlDefaults.resolveShellTapSensor(listOf("screenFrame", "btnLeft", "btnCenter", "btnRight")))
+        assertEquals("btnSensor", ControlDefaults.resolveShellTapSensor(listOf("btnA", "btnB", "btnC", "btnSensor")))
+        assertEquals(null, ControlDefaults.resolveShellTapSensor(listOf("btnLeft", "btnCenter", "btnRight")))
+    }
+
+    @Test
+    fun svgScene_detectsAxisAlignedRectPixelPaths() {
+        assertTrue(BrickSvgScene.isAxisAlignedRectPathData("M182.445 362.587H172.445V372.587H182.445V362.587Z"))
+        assertTrue(!BrickSvgScene.isAxisAlignedRectPathData("M10 10C20 20 30 30 40 40Z"))
+        assertTrue(!BrickSvgScene.isAxisAlignedRectPathData(null))
     }
 
     @Test

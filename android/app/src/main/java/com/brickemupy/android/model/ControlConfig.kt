@@ -265,4 +265,14 @@ object ControlDefaults {
         val finalC = btnC ?: remaining.getOrNull(remIdx)
         return Triple(finalA, finalB, finalC)
     }
+
+    /**
+     * Resolves the shell tap / piezo vibration sensor button ID on supported virtual pets
+     * (e.g. Tamagotchi Angel, Umino/Ocean, Morino/Forest, Genjintch -> "screenFrame",
+     * D-Tector -> "btnSensor").
+     */
+    fun resolveShellTapSensor(buttonIds: List<String>): String? {
+        return buttonIds.firstOrNull { it.equals("screenFrame", ignoreCase = true) }
+            ?: buttonIds.firstOrNull { it.equals("btnSensor", ignoreCase = true) }
+    }
 }

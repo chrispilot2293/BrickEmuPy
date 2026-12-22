@@ -10,6 +10,11 @@
             <ListOption id="2" displayName="size_classic" />
         </ListConfiguration>
 
+        <ListConfiguration id="controlStyle" displayName="control_style_label" defaultValue="0">
+            <ListOption id="0" displayName="controls_3zone" />
+            <ListOption id="1" displayName="controls_labels" />
+        </ListConfiguration>
+
         <ColorConfiguration id="aodColor" displayName="aod_color_label" defaultValue="white">
             <ColorOption id="white" displayName="color_white" colors="#ffffffff" />
             <ColorOption id="cyan" displayName="color_cyan" colors="#ff7cf7ff" />
@@ -21,8 +26,9 @@
     </UserConfigurations>
 
     <Scene backgroundColor="#ff000000">
-        <!-- Slot 1: Full-Circle Live Handheld LCD Display (Fill Screen / Large / Classic)
-             Interactive mode: crisp full-color LCD with optional circular-arc bezel icons (tap to open full app)
+        <!-- Slot 1: Full-Circle Live Handheld LCD Display (NO tap action so Left/Center/Right touch zones
+             ALWAYS receive taps reliably on Pixel Watch Wear OS 5/6!)
+             Interactive mode: crisp full-color LCD with circular-arc edge icons
              Always-On Display (AMBIENT): pure #000000 AMOLED black with inverted active pixels tinted to aodColor -->
         <ComplicationSlot
             slotId="1"
@@ -80,17 +86,18 @@
             </Complication>
         </ComplicationSlot>
 
-        <!-- Top Digital Clock sized cleanly to match Fill Screen / Large / Classic display modes -->
+        <!-- Top Digital Clock (tap the clock pill to launch full WearMainActivity with Swipe Controls & Live Audio!) -->
         <ListConfiguration id="displaySize">
             <ListOption id="0">
-                <Group name="clock_fill_group" x="155" y="6" width="140" height="36">
-                    <PartDraw x="8" y="2" width="124" height="32" alpha="255">
+                <Group name="clock_fill_group" x="155" y="4" width="140" height="44">
+                    <PartDraw x="6" y="4" width="128" height="36" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="0" />
-                        <RoundRectangle x="0" y="0" width="124" height="32" cornerRadiusX="16" cornerRadiusY="16">
+                        <Launch target="com.brickemupy.android/com.brickemupy.wear.WearMainActivity" />
+                        <RoundRectangle x="0" y="0" width="128" height="36" cornerRadiusX="18" cornerRadiusY="18">
                             <Fill color="#aa0d1412" />
                         </RoundRectangle>
                     </PartDraw>
-                    <DigitalClock x="0" y="0" width="140" height="36">
+                    <DigitalClock x="0" y="4" width="140" height="36">
                         <TimeText x="0" y="3" width="140" height="30" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
                             <Variant mode="AMBIENT" target="alpha" value="0" />
                             <Font family="SYNC_TO_DEVICE" size="24" weight="BOLD" color="#fff2fbf8" />
@@ -103,14 +110,15 @@
                 </Group>
             </ListOption>
             <ListOption id="1">
-                <Group name="clock_large_group" x="135" y="8" width="180" height="44">
-                    <PartDraw x="16" y="3" width="148" height="36" alpha="255">
+                <Group name="clock_large_group" x="135" y="6" width="180" height="46">
+                    <PartDraw x="14" y="3" width="152" height="38" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="0" />
-                        <RoundRectangle x="0" y="0" width="148" height="36" cornerRadiusX="18" cornerRadiusY="18">
+                        <Launch target="com.brickemupy.android/com.brickemupy.wear.WearMainActivity" />
+                        <RoundRectangle x="0" y="0" width="152" height="38" cornerRadiusX="19" cornerRadiusY="19">
                             <Fill color="#990d1412" />
                         </RoundRectangle>
                     </PartDraw>
-                    <DigitalClock x="0" y="0" width="180" height="44">
+                    <DigitalClock x="0" y="2" width="180" height="44">
                         <TimeText x="0" y="3" width="180" height="38" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
                             <Variant mode="AMBIENT" target="alpha" value="0" />
                             <Font family="SYNC_TO_DEVICE" size="30" weight="BOLD" color="#fff2fbf8" />
@@ -123,26 +131,38 @@
                 </Group>
             </ListOption>
             <ListOption id="2">
-                <DigitalClock x="115" y="14" width="220" height="52">
-                    <TimeText x="0" y="0" width="220" height="52" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
+                <Group name="clock_classic_group" x="115" y="10" width="220" height="52">
+                    <PartDraw x="24" y="2" width="172" height="46" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="0" />
-                        <Font family="SYNC_TO_DEVICE" size="38" weight="BOLD" color="#fff2fbf8" />
-                    </TimeText>
-                    <TimeText x="0" y="0" width="220" height="52" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="0">
-                        <Variant mode="AMBIENT" target="alpha" value="255" />
-                        <Font family="SYNC_TO_DEVICE" size="38" weight="NORMAL" color="[CONFIGURATION.aodColor.0]" />
-                    </TimeText>
-                </DigitalClock>
+                        <Launch target="com.brickemupy.android/com.brickemupy.wear.WearMainActivity" />
+                        <RoundRectangle x="0" y="0" width="172" height="46" cornerRadiusX="23" cornerRadiusY="23">
+                            <Fill color="#01000000" />
+                        </RoundRectangle>
+                    </PartDraw>
+                    <DigitalClock x="0" y="0" width="220" height="52">
+                        <TimeText x="0" y="0" width="220" height="52" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
+                            <Variant mode="AMBIENT" target="alpha" value="0" />
+                            <Font family="SYNC_TO_DEVICE" size="38" weight="BOLD" color="#fff2fbf8" />
+                        </TimeText>
+                        <TimeText x="0" y="0" width="220" height="52" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="0">
+                            <Variant mode="AMBIENT" target="alpha" value="255" />
+                            <Font family="SYNC_TO_DEVICE" size="38" weight="NORMAL" color="[CONFIGURATION.aodColor.0]" />
+                        </TimeText>
+                    </DigitalClock>
+                </Group>
             </ListOption>
         </ListConfiguration>
 
-        <!-- Interactive Bottom Rim Buttons: A (Left), B (Center), C (Right) — tucked tight to bottom curve, hidden in AMOLED AOD -->
+        <!-- 3 Full-Height Left / Center / Right Touch Segments (A / B / C):
+             Because Wear OS WFF reserves horizontal swipes for OS Tiles, segmenting the screen
+             into 3 non-overlapping vertical columns (Left=A, Center=B / rapid-tap Shell Sensor, Right=C)
+             provides instant, effortless one-tap handheld controls directly on the Watch Face! -->
         <ComplicationSlot
             slotId="2"
-            x="92"
-            y="376"
-            width="78"
-            height="48"
+            x="0"
+            y="54"
+            width="150"
+            height="396"
             supportedTypes="SHORT_TEXT EMPTY"
             displayName="slot_btn_a_name"
             isCustomizable="FALSE">
@@ -152,29 +172,40 @@
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="EMPTY"
                 defaultSystemProviderType="EMPTY" />
-            <BoundingRoundBox x="0" y="0" width="78" height="48" cornerRadius="24" />
+            <BoundingBox x="0" y="0" width="150" height="396" />
             <Complication type="SHORT_TEXT">
-                <PartDraw x="0" y="0" width="78" height="48">
-                    <RoundRectangle x="2" y="2" width="74" height="44" cornerRadiusX="22" cornerRadiusY="22">
-                        <Fill color="#bb141f1c" />
-                    </RoundRectangle>
-                </PartDraw>
-                <PartText x="0" y="10" width="78" height="28">
-                    <Text align="CENTER">
-                        <Font family="SYNC_TO_DEVICE" size="22" weight="BOLD" color="#ff8ff7e4">
-                            <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
+                <ListConfiguration id="controlStyle">
+                    <ListOption id="0">
+                        <PartDraw x="0" y="0" width="150" height="396">
+                            <Rectangle x="0" y="0" width="150" height="396">
+                                <Fill color="#00000000" />
+                            </Rectangle>
+                        </PartDraw>
+                    </ListOption>
+                    <ListOption id="1">
+                        <PartDraw x="68" y="324" width="66" height="40">
+                            <RoundRectangle x="2" y="2" width="62" height="36" cornerRadiusX="18" cornerRadiusY="18">
+                                <Fill color="#bb141f1c" />
+                            </RoundRectangle>
+                        </PartDraw>
+                        <PartText x="68" y="331" width="66" height="26">
+                            <Text align="CENTER">
+                                <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="#ff8ff7e4">
+                                    <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                                </Font>
+                            </Text>
+                        </PartText>
+                    </ListOption>
+                </ListConfiguration>
             </Complication>
         </ComplicationSlot>
 
         <ComplicationSlot
             slotId="3"
-            x="186"
-            y="388"
-            width="78"
-            height="48"
+            x="150"
+            y="54"
+            width="150"
+            height="396"
             supportedTypes="SHORT_TEXT EMPTY"
             displayName="slot_btn_b_name"
             isCustomizable="FALSE">
@@ -184,29 +215,40 @@
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="EMPTY"
                 defaultSystemProviderType="EMPTY" />
-            <BoundingRoundBox x="0" y="0" width="78" height="48" cornerRadius="24" />
+            <BoundingBox x="0" y="0" width="150" height="396" />
             <Complication type="SHORT_TEXT">
-                <PartDraw x="0" y="0" width="78" height="48">
-                    <RoundRectangle x="2" y="2" width="74" height="44" cornerRadiusX="22" cornerRadiusY="22">
-                        <Fill color="#cc1a2d27" />
-                    </RoundRectangle>
-                </PartDraw>
-                <PartText x="0" y="10" width="78" height="28">
-                    <Text align="CENTER">
-                        <Font family="SYNC_TO_DEVICE" size="22" weight="BOLD" color="#ff7cffb2">
-                            <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
+                <ListConfiguration id="controlStyle">
+                    <ListOption id="0">
+                        <PartDraw x="0" y="0" width="150" height="396">
+                            <Rectangle x="0" y="0" width="150" height="396">
+                                <Fill color="#00000000" />
+                            </Rectangle>
+                        </PartDraw>
+                    </ListOption>
+                    <ListOption id="1">
+                        <PartDraw x="42" y="336" width="66" height="40">
+                            <RoundRectangle x="2" y="2" width="62" height="36" cornerRadiusX="18" cornerRadiusY="18">
+                                <Fill color="#cc1a2d27" />
+                            </RoundRectangle>
+                        </PartDraw>
+                        <PartText x="42" y="343" width="66" height="26">
+                            <Text align="CENTER">
+                                <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="#ff7cffb2">
+                                    <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                                </Font>
+                            </Text>
+                        </PartText>
+                    </ListOption>
+                </ListConfiguration>
             </Complication>
         </ComplicationSlot>
 
         <ComplicationSlot
             slotId="4"
-            x="280"
-            y="376"
-            width="78"
-            height="48"
+            x="300"
+            y="54"
+            width="150"
+            height="396"
             supportedTypes="SHORT_TEXT EMPTY"
             displayName="slot_btn_c_name"
             isCustomizable="FALSE">
@@ -216,20 +258,31 @@
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="EMPTY"
                 defaultSystemProviderType="EMPTY" />
-            <BoundingRoundBox x="0" y="0" width="78" height="48" cornerRadius="24" />
+            <BoundingBox x="0" y="0" width="150" height="396" />
             <Complication type="SHORT_TEXT">
-                <PartDraw x="0" y="0" width="78" height="48">
-                    <RoundRectangle x="2" y="2" width="74" height="44" cornerRadiusX="22" cornerRadiusY="22">
-                        <Fill color="#bb141f1c" />
-                    </RoundRectangle>
-                </PartDraw>
-                <PartText x="0" y="10" width="78" height="28">
-                    <Text align="CENTER">
-                        <Font family="SYNC_TO_DEVICE" size="22" weight="BOLD" color="#ff8ff7e4">
-                            <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
+                <ListConfiguration id="controlStyle">
+                    <ListOption id="0">
+                        <PartDraw x="0" y="0" width="150" height="396">
+                            <Rectangle x="0" y="0" width="150" height="396">
+                                <Fill color="#00000000" />
+                            </Rectangle>
+                        </PartDraw>
+                    </ListOption>
+                    <ListOption id="1">
+                        <PartDraw x="16" y="324" width="66" height="40">
+                            <RoundRectangle x="2" y="2" width="62" height="36" cornerRadiusX="18" cornerRadiusY="18">
+                                <Fill color="#bb141f1c" />
+                            </RoundRectangle>
+                        </PartDraw>
+                        <PartText x="16" y="331" width="66" height="26">
+                            <Text align="CENTER">
+                                <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="#ff8ff7e4">
+                                    <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                                </Font>
+                            </Text>
+                        </PartText>
+                    </ListOption>
+                </ListConfiguration>
             </Complication>
         </ComplicationSlot>
     </Scene>

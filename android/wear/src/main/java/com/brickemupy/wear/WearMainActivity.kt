@@ -1,6 +1,8 @@
 package com.brickemupy.wear
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
@@ -9,8 +11,11 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.format.DateFormat
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -80,6 +85,7 @@ import java.lang.ref.WeakReference
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
  * Wear OS Companion Activity supporting TWO seamless modes + Swipe/Multi-Finger Controls + Inverted AMOLED AOD:
@@ -88,8 +94,9 @@ import kotlin.math.abs
  *     - Streams tiny 256–512 byte raw VRAM frames + compressed Watch Speaker audio over MessageClient
  *     - Watch renders razor-sharp native vector SVG LCD locally (0% watch Python CPU!)
  *     - Swipe Right = A, Single Tap = B, Swipe Left = C, 2-Finger Tap = A+C, 2-Finger Double Tap = A+B
+ *     - Angel / Umino / Morino Shell-Tap Sensor: Double Finger+Thumb Pinch Gesture, Fast Center Display Taps, or Mic Audio!
  *  2. Standalone Local Watch Mode (when away from phone or toggled in menu):
- *     - Runs directly from local watch internal storage with 24 FPS low-power rendering + state sync.
+ *     - Runs directly from local watch internal storage with optimized rendering + state sync.
  *  3. Always-On Display (AOD) Ambient Mode:
  *     - Automatically renders pure #000000 AMOLED black with inverted active pixels (Pure White or selected color).
  */
@@ -106,6 +113,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private lateinit var bridge: EmulatorBridge
     private lateinit var audioEngine: AudioEngine
     private lateinit var networkClient: WatchNetworkMirrorClient
+    private lateinit var shellTapDetector: WatchShellTapDetector
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var viewRef: WeakReference<BrickHandheldView>? = null
@@ -120,18 +128,37 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private var lastVramSaveMs: Long = 0L
     @Volatile
     private var lastAmbientRedrawMs: Long = 0L
+    @Volatile
+    private var activeShellSensorBtn: String? = null
+    @Volatile
+    private var shellTapTriggerCallback: ((String, String) -> Unit)? = null
 
     private var transportModeState by mutableStateOf(WatchTransportMode.LOCAL)
     private var isAmbientState by mutableStateOf(false)
     private var burnInProtection by mutableStateOf(false)
     private var ambientTick by mutableIntStateOf(0)
     private var ambientVramTick by mutableIntStateOf(0)
+    private var micPermissionTick by mutableIntStateOf(0)
+
+    @Deprecated("Handled via ActivityCompat.requestPermissions for Wear OS compatibility")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray
+    ) {
+        @Suppress("DEPRECATION")
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4091 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            micPermissionTick++
+        }
+    }
 
     private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
             isAmbientState = true
             burnInProtection = ambientDetails.burnInProtectionRequired
             ambientTick++
+            shellTapDetector.stop()
             // Mute speaker while wrist is down, but keep live VRAM updating in real time if enabled!
             audioEngine.setMuted(true)
             audioEngine.reset()
@@ -189,6 +216,12 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             setMuted(store.audioMuted)
             start()
         }
+        shellTapDetector = WatchShellTapDetector(applicationContext) { sourceLabel ->
+            val sensorBtn = activeShellSensorBtn ?: return@WatchShellTapDetector
+            runOnUiThread {
+                shellTapTriggerCallback?.invoke(sensorBtn, sourceLabel)
+            }
+        }
         networkClient = WatchNetworkMirrorClient(
             context = applicationContext,
             onVram = { data -> handleIncomingLiveVram(data) },
@@ -213,6 +246,18 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 WearEmulatorApp()
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val sensorBtn = activeShellSensorBtn
+        val mode = if (::store.isInitialized) store.shellTapSensorMode else "off"
+        if (sensorBtn != null && (mode == "both" || mode == "pinch") &&
+            (keyCode == KeyEvent.KEYCODE_STEM_PRIMARY || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        ) {
+            shellTapTriggerCallback?.invoke(sensorBtn, "GESTURE TAP!")
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun notifyAmbientFrameIfNeeded(nowMs: Long) {
@@ -423,6 +468,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var wfArcIcons by remember { mutableStateOf(store.watchFaceArcIcons) }
         var liveAodRefresh by remember { mutableStateOf(store.liveAodRefresh) }
         var wfAodColorId by remember { mutableStateOf(store.watchFaceAodColorId) }
+        var shellTapMode by remember { mutableStateOf(store.shellTapSensorMode) }
         var muted by remember { mutableStateOf(store.audioMuted) }
         var showMenu by remember { mutableStateOf(false) }
         var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -588,6 +634,39 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
+        fun triggerShellTapBurst(sensorBtn: String, hudLabel: String) {
+            pulseHaptic(doublePulse = true)
+            flashGestureHud("⚡ $hudLabel")
+            if (isLiveMirrorActive) {
+                sendRemoteCommand("BURST:$sensorBtn")
+            } else {
+                scope.launch {
+                    repeat(3) {
+                        bridge.pressButton(sensorBtn)
+                        delay(65L)
+                        bridge.releaseButton(sensorBtn)
+                        delay(65L)
+                    }
+                }
+            }
+        }
+
+        val currentShellSensorBtn = remember(activePrepared) {
+            activePrepared?.buttonIds?.let { ControlDefaults.resolveShellTapSensor(it) }
+        }
+        LaunchedEffect(currentShellSensorBtn, shellTapMode, isAmbientState, showMenu, micPermissionTick) {
+            activeShellSensorBtn = currentShellSensorBtn
+            shellTapTriggerCallback = { btn, label -> triggerShellTapBurst(btn, label) }
+            val armed = currentShellSensorBtn != null && !isAmbientState && !showMenu && shellTapMode != "off"
+            if (armed) {
+                val enablePinch = shellTapMode == "both" || shellTapMode == "pinch"
+                val enableAudio = shellTapMode == "audio"
+                shellTapDetector.start(enablePinchImu = enablePinch, enableMicAudio = enableAudio)
+            } else {
+                shellTapDetector.stop()
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -657,6 +736,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     wfArcIcons = wfArcIcons,
                     liveAodRefresh = liveAodRefresh,
                     wfAodColorLabel = store.aodColorDisplayName(wfAodColorId),
+                    shellTapLabel = store.shellTapModeDisplayName(shellTapMode),
+                    hasShellTapSensor = currentShellSensorBtn != null,
                     muted = muted,
                     onToggleLiveMirror = {
                         val next = !liveMirror
@@ -700,6 +781,20 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         wfAodColorId = store.cycleWatchFaceAodColor()
                         BrickComplicationRefresher.requestLcdRefresh(applicationContext)
                     },
+                    onCycleShellTapMode = {
+                        val next = store.cycleShellTapMode()
+                        shellTapMode = next
+                        if (next == "audio" &&
+                            ContextCompat.checkSelfPermission(this@WearMainActivity, Manifest.permission.RECORD_AUDIO)
+                            != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            ActivityCompat.requestPermissions(
+                                this@WearMainActivity,
+                                arrayOf(Manifest.permission.RECORD_AUDIO),
+                                4091
+                            )
+                        }
+                    },
                     onToggleMute = {
                         muted = !muted
                         store.audioMuted = muted
@@ -742,6 +837,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     val (btnA, btnB, btnC) = remember(prepared.buttonIds) {
                         ControlDefaults.resolveAbcButtons(prepared.buttonIds)
                     }
+                    val shellSensorBtn = remember(prepared.buttonIds) {
+                        ControlDefaults.resolveShellTapSensor(prepared.buttonIds)
+                    }
+                    val rapidCenterTracker = remember { RapidCenterTapTracker() }
                     val useCircularFill = fullScreenLcd && wfArcIcons && prepared.svgScene.circularLayout != null
 
                     // Edge-to-edge crisp LCD / Handheld View
@@ -786,6 +885,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     // Transparent Display Gesture Surface (always active in pure Arc Icon mode or when Swipe Controls are ON):
                     //   Swipe Right       -> A (move icon select forward)
                     //   Single Tap        -> B (select / confirm)
+                    //   Fast Center Taps  -> Shell Tap Sensor (fend off Angel/Umino/Morino predators!)
                     //   Swipe Left        -> C (cancel / exit menu)
                     //   Two-Finger Tap    -> A + C (sound / combo)
                     //   2-Finger 2x Tap   -> A + B (pause / clock set)
@@ -798,7 +898,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                     top = if (useCircularFill) 0.dp else 24.dp,
                                     bottom = if (useCircularFill) 0.dp else 38.dp
                                 )
-                                .pointerInput(btnA, btnB, btnC, liveMirror, useCircularFill) {
+                                .pointerInput(btnA, btnB, btnC, shellSensorBtn, shellTapMode, liveMirror, useCircularFill) {
                                     val swipeMinPx = 34.dp.toPx()
                                     val tapMaxMovePx = 22.dp.toPx()
                                     val doubleTwoFingerWindowMs = 320L
@@ -868,13 +968,28 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                             val dy = lastPos.y - startPos.y
                                             when {
                                                 dx >= swipeMinPx && abs(dx) > abs(dy) * 1.15f -> {
+                                                    rapidCenterTracker.reset()
                                                     pulseActiveButton(btnA, "→ A")
                                                 }
                                                 dx <= -swipeMinPx && abs(dx) > abs(dy) * 1.15f -> {
+                                                    rapidCenterTracker.reset()
                                                     pulseActiveButton(btnC, "← C")
                                                 }
                                                 maxMove <= tapMaxMovePx -> {
-                                                    pulseActiveButton(btnB, "• B")
+                                                    val centerDist = hypot(
+                                                        (lastPos.x - size.width * 0.5f).toDouble(),
+                                                        (lastPos.y - size.height * 0.5f).toDouble()
+                                                    ).toFloat()
+                                                    val centerRadius = kotlin.math.min(size.width, size.height) * 0.34f
+                                                    val rapidEnabled = shellSensorBtn != null &&
+                                                        (shellTapMode == "both" || shellTapMode == "rapid_tap")
+                                                    if (rapidEnabled && centerDist <= centerRadius &&
+                                                        rapidCenterTracker.recordCenterTap(upMs)
+                                                    ) {
+                                                        triggerShellTapBurst(shellSensorBtn!!, "SHELL TAP!")
+                                                    } else {
+                                                        pulseActiveButton(btnB, "• B")
+                                                    }
                                                 }
                                             }
                                         }
@@ -1060,7 +1175,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 },
                 autoSyncClock = true,
                 initialStateBytes = prepared.initialStateBytes,
-                targetFps = 24
+                targetFps = if (prepared.item.core.equals("SPLB32", ignoreCase = true)) 15 else 24
             )
         }
     }
@@ -1084,6 +1199,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     override fun onPause() {
         super.onPause()
+        WatchFaceLiveUpdater.setWearActivityForeground(false)
+        shellTapDetector.stop()
         Wearable.getMessageClient(this).removeListener(this)
         audioEngine.reset()
         val id = currentItem?.id
@@ -1108,6 +1225,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     override fun onResume() {
         super.onResume()
+        WatchFaceLiveUpdater.setWearActivityForeground(true)
         Wearable.getMessageClient(this).addListener(this)
         if (isLiveMirrorActive) {
             ioScope.launch { startPhoneMirrorSession() }
@@ -1118,6 +1236,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     override fun onDestroy() {
         super.onDestroy()
+        WatchFaceLiveUpdater.setWearActivityForeground(false)
+        shellTapDetector.stop()
         Wearable.getMessageClient(this).removeListener(this)
         networkClient.disconnect(notify = false)
         if (isLiveMirrorActive) stopPhoneMirrorSessionAsync()
@@ -1137,6 +1257,8 @@ private fun WearQuickMenu(
     wfArcIcons: Boolean,
     liveAodRefresh: Boolean,
     wfAodColorLabel: String,
+    shellTapLabel: String,
+    hasShellTapSensor: Boolean,
     muted: Boolean,
     onToggleLiveMirror: () -> Unit,
     onToggleSwipeControls: () -> Unit,
@@ -1145,6 +1267,7 @@ private fun WearQuickMenu(
     onToggleArcIcons: () -> Unit,
     onToggleLiveAod: () -> Unit,
     onCycleWatchFaceAodColor: () -> Unit,
+    onCycleShellTapMode: () -> Unit,
     onToggleMute: () -> Unit,
     onSyncToPhone: () -> Unit,
     onPullFromPhone: () -> Unit,
@@ -1199,6 +1322,27 @@ private fun WearQuickMenu(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+        }
+        item {
+            FilledTonalButton(onClick = onCycleShellTapMode, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Shell Tap: $shellTapLabel",
+                    fontSize = 11.sp
+                )
+            }
+        }
+        item {
+            Text(
+                text = if (hasShellTapSensor) {
+                    "Angel/Umino/Morino active: double pinch finger+thumb or tap center fast to fend off predators"
+                } else {
+                    "For Angel/Umino/Morino predators: pinch gesture, fast center taps, or mic tap"
+                },
+                fontSize = 9.sp,
+                color = Color(0xFF9EC4BC),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         item {
             FilledTonalButton(onClick = onToggleFullScreen, modifier = Modifier.fillMaxWidth()) {

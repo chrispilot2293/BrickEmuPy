@@ -97,6 +97,7 @@ class SPLB32():
         self._rom_mask = (self._rom_size - 1) if (self._rom_size > 0 and (self._rom_size & (self._rom_size - 1)) == 0) else 0
 
         self._instr_counter = 0
+        self._batch_cycles = 0
 
         self._pullup_ext = {
             **{"PD": 0, "PC": 0, "PB": 0, "PA": 0},
@@ -751,10 +752,10 @@ class SPLB32():
     def clock(self):
         if self._CPU_ENBL:
             pc = self._PC
-            if pc >= ROM_BANK_0_OFFSET:
+            if pc >= 0xC000:
                 idx = pc & 0x7FFF
                 opcode = self._rom_buf[idx & self._rom_mask] if self._rom_mask else self._rom_buf[idx % self._rom_size]
-            elif pc >= ROM_BANK_LH_OFFSET:
+            elif pc >= 0x4000:
                 idx = (pc & 0x7FFF) | self._ROM_BANK
                 opcode = self._rom_buf[idx & self._rom_mask] if self._rom_mask else self._rom_buf[idx % self._rom_size]
             else:
@@ -774,6 +775,81 @@ class SPLB32():
                 self._timers_clock(exec_cycles)
 
         return exec_cycles
+
+    def clock_batch(self, max_cycles):
+        """Executes up to max_cycles in a tight local-variable loop while preserving exact timer,
+        interrupt, and audio timestamp accuracy via self._batch_cycles."""
+        total = 0.0
+        self._batch_cycles = 0.0
+        rom_buf = self._rom_buf
+        rom_mask = self._rom_mask
+        execute = self._execute
+        timers_clock = self._timers_clock
+        sub_div = self._sub_clock_div
+
+        while total < max_cycles:
+            if self._CPU_ENBL:
+                pc = self._PC
+                if pc >= 0xC000:
+                    opcode = rom_buf[(pc & 0x7FFF) & rom_mask] if rom_mask else rom_buf[(pc & 0x7FFF) % self._rom_size]
+                elif pc >= 0x4000:
+                    idx = (pc & 0x7FFF) | self._ROM_BANK
+                    opcode = rom_buf[idx & rom_mask] if rom_mask else rom_buf[idx % self._rom_size]
+                else:
+                    opcode = self._read_mem(pc)
+                self._PC = (pc + 1) & 0xFFFF
+                self._batch_cycles = total
+                exec_cycles = execute[opcode](self) << self._CPU_DIV
+                total += exec_cycles
+                self._batch_cycles = total
+                self._instr_counter += 1
+                # Inline fast-path when TM0/TM1 are stopped and T1KHZ won't fire this instruction
+                if (self._TIMER_CTRL & 0x63) == 0:
+                    t1k_cnt = self._T1KHZ_counter - exec_cycles
+                    if t1k_cnt > 0:
+                        self._T1KHZ_counter = t1k_cnt
+                    else:
+                        timers_clock(exec_cycles)
+                else:
+                    timers_clock(exec_cycles)
+                if (not self._IF) and (self._IREQ & self._INT_CTRL):
+                    self._IRQ()
+            else:
+                if self._WAKEUP_CTRL & self._WAKEUPREQ:
+                    self._CPU_ENBL = 1
+                    self._CPU_DIV = SFR_CPU_CTRL_DEFAULT
+                    self._batch_cycles = total
+                    if self._CLK32768_ENABLE:
+                        timers_clock(sub_div)
+                    total += sub_div
+                    self._batch_cycles = total
+                elif self._CLK32768_ENABLE:
+                    # Fast-forward halted idle cycles cleanly up to the earliest pending timer tick
+                    rem = max_cycles - total
+                    tctrl = self._TIMER_CTRL
+                    next_due = self._T1KHZ_counter
+                    if (tctrl & 0x60) and self._TM0_counter < next_due:
+                        next_due = self._TM0_counter
+                    if (tctrl & 0x03) and self._TM1_counter < next_due:
+                        next_due = self._TM1_counter
+                    step = sub_div
+                    if next_due > sub_div * 2.0 and rem > sub_div * 2.0:
+                        steps = int((min(next_due, rem) - 1.0) // sub_div)
+                        if steps > 1:
+                            step = sub_div * steps
+                    self._batch_cycles = total
+                    timers_clock(step)
+                    total += step
+                    self._batch_cycles = total
+                    if self._WAKEUP_CTRL & self._WAKEUPREQ:
+                        self._CPU_ENBL = 1
+                        self._CPU_DIV = SFR_CPU_CTRL_DEFAULT
+                else:
+                    total += sub_div
+                    self._batch_cycles = total
+
+        self._batch_cycles = 0.0
+        return total
     
     def _set_sfr_io_portA_attr(self, value):
         self._ATTR["PA"] = value
@@ -976,26 +1052,25 @@ class SPLB32():
         pass
     
     def _write_mem(self, addr, value):
-        if ((addr >= CPU_RAM_OFFSET) and (addr < RAM_SIZE + CPU_RAM_OFFSET)):
-            self._RAM[addr - CPU_RAM_OFFSET] = value
-        elif ((addr >= DPRAM_OFFSET) and (addr < DPRAM_SIZE + DPRAM_OFFSET)):
-            self._DPRAM[addr - DPRAM_OFFSET] = value
+        if 0x40 <= addr < 0x500:
+            self._RAM[addr - 0x40] = value
+        elif 0x3E00 <= addr < 0x4000:
+            self._DPRAM[addr - 0x3E00] = value
         else:
             io = self._sfr_tbl.get(addr)
-            if (io != None):
+            if io is not None:
                 io[1](self, value)
 
     def _read_mem(self, addr):
-        if addr >= ROM_BANK_0_OFFSET:
-            idx = addr & 0x7FFF
-            return self._rom_buf[idx & self._rom_mask] if self._rom_mask else self._rom_buf[idx % self._rom_size]
-        elif addr >= ROM_BANK_LH_OFFSET:
+        if addr >= 0xC000:
+            return self._rom_buf[(addr & 0x7FFF) & self._rom_mask] if self._rom_mask else self._rom_buf[(addr & 0x7FFF) % self._rom_size]
+        elif addr >= 0x4000:
             idx = (addr & 0x7FFF) | self._ROM_BANK
             return self._rom_buf[idx & self._rom_mask] if self._rom_mask else self._rom_buf[idx % self._rom_size]
-        elif addr >= DPRAM_OFFSET:
-            return self._DPRAM[addr - DPRAM_OFFSET]
-        elif CPU_RAM_OFFSET <= addr < RAM_SIZE + CPU_RAM_OFFSET:
-            return self._RAM[addr - CPU_RAM_OFFSET]
+        elif 0x40 <= addr < 0x500:
+            return self._RAM[addr - 0x40]
+        elif addr >= 0x3E00:
+            return self._DPRAM[addr - 0x3E00]
         else:
             io = self._sfr_tbl.get(addr)
             if io is not None:

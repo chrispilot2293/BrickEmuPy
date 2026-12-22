@@ -160,6 +160,17 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                         releaseButtonFromWatch(btn)
                     }
                 }
+                cmd.startsWith("BURST:") -> {
+                    val btn = cmd.removePrefix("BURST:")
+                    viewModelScope.launch {
+                        repeat(3) {
+                            pressButtonFromWatch(btn)
+                            delay(65L)
+                            releaseButtonFromWatch(btn)
+                            delay(65L)
+                        }
+                    }
+                }
                 cmd.startsWith("COMBO:") -> {
                     val btns = cmd.removePrefix("COMBO:").split(',').map { it.trim() }.filter { it.isNotEmpty() }
                     if (btns.isNotEmpty()) {

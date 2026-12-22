@@ -84,6 +84,7 @@ class BrickWidgetConfigActivity : ComponentActivity() {
             var loadedGames by remember { mutableStateOf<List<BrickGameEntry>>(emptyList()) }
             var activeGameId by remember { mutableStateOf("") }
             var selectedGameId by remember { mutableStateOf(existingCfg?.gameId ?: "") }
+            var framelessSvgButtons by remember { mutableStateOf(existingCfg?.framelessSvgButtons ?: false) }
             var fullScreenLcd by remember { mutableStateOf(existingCfg?.fullScreenLcd ?: false) }
             var showQuickButtons by remember { mutableStateOf(existingCfg?.showQuickButtons ?: true) }
             var soundEnabled by remember { mutableStateOf(existingCfg?.soundEnabled ?: true) }
@@ -115,10 +116,15 @@ class BrickWidgetConfigActivity : ComponentActivity() {
                     games = loadedGames,
                     activeGameId = activeGameId,
                     selectedGameId = selectedGameId,
+                    framelessSvgButtons = framelessSvgButtons,
                     fullScreenLcd = fullScreenLcd,
                     showQuickButtons = showQuickButtons,
                     soundEnabled = soundEnabled,
                     onSelectGame = { selectedGameId = it },
+                    onToggleFrameless = {
+                        framelessSvgButtons = it
+                        if (it) fullScreenLcd = false
+                    },
                     onToggleFullScreenLcd = { fullScreenLcd = it },
                     onToggleQuickButtons = { showQuickButtons = it },
                     onToggleSound = { soundEnabled = it },
@@ -130,8 +136,9 @@ class BrickWidgetConfigActivity : ComponentActivity() {
                                 appWidgetId = appWidgetId,
                                 gameId = chosen.id,
                                 gameTitle = chosen.displayName,
-                                fullScreenLcd = fullScreenLcd,
+                                fullScreenLcd = fullScreenLcd && !framelessSvgButtons,
                                 showQuickButtons = showQuickButtons,
+                                framelessSvgButtons = framelessSvgButtons,
                                 soundEnabled = soundEnabled
                             )
                         )
@@ -152,10 +159,12 @@ private fun WidgetSelectorScreen(
     games: List<BrickGameEntry>,
     activeGameId: String,
     selectedGameId: String,
+    framelessSvgButtons: Boolean,
     fullScreenLcd: Boolean,
     showQuickButtons: Boolean,
     soundEnabled: Boolean,
     onSelectGame: (String) -> Unit,
+    onToggleFrameless: (Boolean) -> Unit,
     onToggleFullScreenLcd: (Boolean) -> Unit,
     onToggleQuickButtons: (Boolean) -> Unit,
     onToggleSound: (Boolean) -> Unit,
@@ -205,7 +214,7 @@ private fun WidgetSelectorScreen(
                     Column {
                         Text("Home Screen Handheld", style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            text = "Select any loaded ROM (${games.size} available) to run live on your home screen with its full SVG UI and quick buttons.",
+                            text = "Select any loaded ROM (${games.size} available) to run live on your home screen with its full SVG UI or frameless on-shell controls.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = cs.onSurfaceVariant
                         )
@@ -224,14 +233,33 @@ private fun WidgetSelectorScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                    Text("Full-Screen LCD Mode", style = MaterialTheme.typography.titleSmall)
+                                    Text("Frameless On-Shell Widget", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        text = if (fullScreenLcd) "Expands LCD to fill widget width" else "Shows full device SVG casing + LCD",
+                                        text = "Transparent handheld shell with taps mapped directly onto the SVG buttons (tap LCD to open app)",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = cs.onSurfaceVariant
                                     )
                                 }
-                                Switch(checked = fullScreenLcd, onCheckedChange = onToggleFullScreenLcd)
+                                Switch(checked = framelessSvgButtons, onCheckedChange = onToggleFrameless)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                    Text("Full-Screen LCD Mode", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = if (fullScreenLcd && !framelessSvgButtons) "Expands LCD to fill widget width" else "Shows full device SVG casing + LCD",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = fullScreenLcd && !framelessSvgButtons,
+                                    enabled = !framelessSvgButtons,
+                                    onCheckedChange = onToggleFullScreenLcd
+                                )
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -241,12 +269,16 @@ private fun WidgetSelectorScreen(
                                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                     Text("Interactive Quick Buttons", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        text = "Place playable handheld buttons along the bottom of the widget",
+                                        text = "Place playable handheld buttons along the bottom of the framed widget",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = cs.onSurfaceVariant
                                     )
                                 }
-                                Switch(checked = showQuickButtons, onCheckedChange = onToggleQuickButtons)
+                                Switch(
+                                    checked = showQuickButtons && !framelessSvgButtons,
+                                    enabled = !framelessSvgButtons,
+                                    onCheckedChange = onToggleQuickButtons
+                                )
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

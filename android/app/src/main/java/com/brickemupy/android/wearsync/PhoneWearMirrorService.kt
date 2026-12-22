@@ -100,6 +100,17 @@ class PhoneWearMirrorService : Service() {
                         bridge.releaseButton(btn)
                     }
                 }
+                cmd.startsWith("BURST:") -> {
+                    val btn = cmd.removePrefix("BURST:")
+                    scope.launch {
+                        repeat(3) {
+                            bridge.pressButton(btn)
+                            delay(65L)
+                            bridge.releaseButton(btn)
+                            delay(65L)
+                        }
+                    }
+                }
                 cmd.startsWith("COMBO:") -> {
                     val btns = cmd.removePrefix("COMBO:").split(',').map { it.trim() }.filter { it.isNotEmpty() }
                     if (btns.isNotEmpty()) {

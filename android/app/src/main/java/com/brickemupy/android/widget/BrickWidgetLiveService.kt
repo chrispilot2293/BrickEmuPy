@@ -84,6 +84,19 @@ class BrickWidgetLiveService : Service() {
             return true
         }
 
+        fun dispatchButtonPressForGame(gameId: String, buttonId: String): Boolean {
+            if (mainAppForeground) return false
+            val svc = activeInstance ?: return false
+            val rt = svc.runtimes.values.firstOrNull { it.gameId == gameId } ?: return false
+            svc.handleDirectButtonPress(rt, buttonId)
+            return true
+        }
+
+        fun latestVramForGame(gameId: String): ByteArray? {
+            val svc = activeInstance ?: return null
+            return svc.runtimes.values.firstOrNull { it.gameId == gameId }?.lastVram?.copyOf()
+        }
+
         fun applyMuteDirect(appWidgetId: Int, soundEnabled: Boolean): Boolean {
             val svc = activeInstance ?: return false
             val rt = svc.runtimes[appWidgetId] ?: return false
@@ -456,9 +469,10 @@ class BrickWidgetLiveService : Service() {
         )
         val mgr = AppWidgetManager.getInstance(applicationContext)
 
+        val effectiveFullLcd = effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons
         if (existing != null && existing.gameId == targetGame.id && existing.config == effectiveCfg) {
             existing.lcdStyle = prefs.lcdStyle
-            val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(existing.scene, effectiveCfg.fullScreenLcd)
+            val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(existing.scene, effectiveFullLcd)
             existing.bmpW = bw
             existing.bmpH = bh
             BrickWidgetProvider.renderAndPushWidget(
@@ -486,7 +500,7 @@ class BrickWidgetLiveService : Service() {
             return
         }
 
-        val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(prepared.svgScene, effectiveCfg.fullScreenLcd)
+        val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(prepared.svgScene, effectiveFullLcd)
         val savedState = repo.loadStateBytes(targetGame.id)
         val initialVram = repo.loadVramSnapshot(targetGame.id)
 
@@ -573,14 +587,20 @@ class BrickWidgetLiveService : Service() {
 
         scope.launch(Dispatchers.Default) {
             try {
+                val fullLcd = runtime.config.fullScreenLcd && !runtime.config.framelessSvgButtons
                 val bmp = runtime.scene.renderCompositeBitmap(
                     outWidth = runtime.bmpW,
                     outHeight = runtime.bmpH,
                     vram = vramCopy,
                     style = runtime.lcdStyle,
-                    fullScreenLcd = runtime.config.fullScreenLcd
+                    fullScreenLcd = fullLcd
                 )
-                val partial = RemoteViews(applicationContext.packageName, R.layout.widget_brick).apply {
+                val layoutRes = if (runtime.config.framelessSvgButtons) {
+                    R.layout.widget_brick_frameless
+                } else {
+                    R.layout.widget_brick
+                }
+                val partial = RemoteViews(applicationContext.packageName, layoutRes).apply {
                     setImageViewBitmap(R.id.widget_device_image, bmp)
                 }
                 AppWidgetManager.getInstance(applicationContext).partiallyUpdateAppWidget(runtime.appWidgetId, partial)

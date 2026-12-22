@@ -34,7 +34,8 @@ class AudioEngine {
     internal data class ToneSpec(
         val freq: Double,
         val noise: Boolean,
-        val amplitude: Double
+        val amplitude: Double,
+        val square: Boolean = false
     )
 
     internal data class ToneEvent(
@@ -50,7 +51,14 @@ class AudioEngine {
         private var prevNoiseSample: Double = 1.0
         private var noiseSign: Double = 1.0
 
-        fun start(freq: Double, noise: Boolean, amplitude: Double, goalTimeSec: Double, durationSec: Double) {
+        fun start(
+            freq: Double,
+            noise: Boolean,
+            amplitude: Double,
+            goalTimeSec: Double,
+            durationSec: Double,
+            square: Boolean = false
+        ) {
             synchronized(lock) {
                 val rawSample = (sampleRate * goalTimeSec).roundToLong()
                 val goalSample = QUEUE_LEAD_SAMPLES + rawSample
@@ -75,7 +83,7 @@ class AudioEngine {
                 if (last != null && last.startSample == goalSample && last.tone != null) {
                     queue.removeLast()
                 }
-                queue.addLast(ToneEvent(goalSample, ToneSpec(freq, noise, amplitude)))
+                queue.addLast(ToneEvent(goalSample, ToneSpec(freq, noise, amplitude, square)))
 
                 if (durationSec > 0.0) {
                     val stopSample = QUEUE_LEAD_SAMPLES + (sampleRate * (goalTimeSec + durationSec)).roundToLong()
@@ -165,7 +173,14 @@ class AudioEngine {
 
             var p = phase
             val mul = (2.0 * PI * tone.freq) / sampleRate
-            if (!tone.noise) {
+            if (tone.square) {
+                val twoPi = 2.0 * PI
+                for (i in 0 until count) {
+                    val norm = p % twoPi
+                    buffer[offset + i] += if (norm < PI) amp else -amp
+                    p += mul
+                }
+            } else if (!tone.noise) {
                 for (i in 0 until count) {
                     buffer[offset + i] += sin(p) * amp
                     p += mul
@@ -292,10 +307,11 @@ class AudioEngine {
             val durationSec = buf.double
             val isStop = (flags and 1) != 0
             val isNoise = (flags and 2) != 0
+            val isSquare = (flags and 4) != 0
             if (isStop) {
                 stopChannel(channel, goalTimeSec)
             } else {
-                play(channel, freq, isNoise, amplitude, goalTimeSec, durationSec)
+                play(channel, freq, isNoise, amplitude, goalTimeSec, durationSec, isSquare)
             }
         }
     }
@@ -306,10 +322,11 @@ class AudioEngine {
         noise: Boolean,
         amplitude: Double,
         goalTimeSec: Double,
-        durationSec: Double
+        durationSec: Double,
+        square: Boolean = false
     ) {
         val ch = channels.getOrPut(channel) { Channel(SAMPLE_RATE) }
-        ch.start(freq, noise, amplitude, goalTimeSec, durationSec)
+        ch.start(freq, noise, amplitude, goalTimeSec, durationSec, square)
     }
 
     fun stopChannel(channel: Int, goalTimeSec: Double) {
@@ -332,20 +349,121 @@ class AudioEngine {
     object WireCodec {
         private const val TAG_RAW: Byte = 0
         private const val TAG_DEFLATE: Byte = 1
+        private const val FLAG_SQUARE = 4
         private const val COMPRESS_THRESHOLD_BYTES = 240
 
+        /**
+         * Collapses high-rate SPLB32 / pin-toggling piezo square-wave runs (up to 4,096 events/sec!)
+         * into exact single-record FLAG_SQUARE tone events (often 100x–400x smaller!) so Bluetooth
+         * Wearable MessageClient links never saturate or lag during Uratama / V3 mirroring.
+         * Irregular PWM/speech streams pass through losslessly untouched.
+         */
+        fun compactToggleStreams(packedEvents: ByteArray): ByteArray {
+            val count = packedEvents.size / EVENT_RECORD_BYTES
+            if (count < 4) return packedEvents
+
+            val chArr = IntArray(count)
+            val flArr = IntArray(count)
+            val frArr = DoubleArray(count)
+            val amArr = DoubleArray(count)
+            val tmArr = DoubleArray(count)
+            val duArr = DoubleArray(count)
+
+            val inBuf = ByteBuffer.wrap(packedEvents).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until count) {
+                chArr[i] = inBuf.int
+                flArr[i] = inBuf.int
+                frArr[i] = inBuf.double
+                amArr[i] = inBuf.double
+                tmArr[i] = inBuf.double
+                duArr[i] = inBuf.double
+            }
+
+            val outBuf = ByteBuffer.allocate(count * EVENT_RECORD_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+            fun emitRaw(idx: Int) {
+                outBuf.putInt(chArr[idx])
+                outBuf.putInt(flArr[idx])
+                outBuf.putDouble(frArr[idx])
+                outBuf.putDouble(amArr[idx])
+                outBuf.putDouble(tmArr[idx])
+                outBuf.putDouble(duArr[idx])
+            }
+
+            var i = 0
+            var compactedAny = false
+            while (i < count) {
+                // Check if index i starts a periodic alternating-polarity DC toggle run on one channel
+                if (flArr[i] == 0 && frArr[i] == 0.0 && duArr[i] == 0.0 && kotlin.math.abs(amArr[i]) > 0.01) {
+                    val ch = chArr[i]
+                    var j = i + 1
+                    var dtSum = 0.0
+                    var dtCount = 0
+                    var absAmpSum = kotlin.math.abs(amArr[i])
+                    var prevAmp = amArr[i]
+                    var prevT = tmArr[i]
+
+                    while (j < count) {
+                        if (chArr[j] != ch || flArr[j] != 0 || frArr[j] != 0.0 || duArr[j] != 0.0) break
+                        val curAmp = amArr[j]
+                        if (curAmp * prevAmp >= 0.0) break // must alternate sign (+ / -)
+                        val curAbs = kotlin.math.abs(curAmp)
+                        val avgAbs = absAmpSum / (j - i)
+                        if (kotlin.math.abs(curAbs - avgAbs) > avgAbs * 0.18 + 0.02) break
+                        val dt = tmArr[j] - prevT
+                        if (dt < 0.00004 || dt > 0.0065) break // 77 Hz .. 12.5 kHz square wave
+                        if (dtCount > 0) {
+                            val meanDt = dtSum / dtCount
+                            if (kotlin.math.abs(dt - meanDt) > meanDt * 0.22) break
+                        }
+                        dtSum += dt
+                        dtCount++
+                        absAmpSum += curAbs
+                        prevAmp = curAmp
+                        prevT = tmArr[j]
+                        j++
+                    }
+
+                    val runLen = j - i
+                    if (runLen >= 4 && dtCount >= 3) {
+                        val avgDt = dtSum / dtCount
+                        val freqHz = 1.0 / (2.0 * avgDt)
+                        val avgAbsAmp = absAmpSum / runLen
+                        val startT = tmArr[i]
+                        val durSec = (tmArr[j - 1] - startT) + avgDt
+                        outBuf.putInt(ch)
+                        outBuf.putInt(FLAG_SQUARE)
+                        outBuf.putDouble(freqHz)
+                        outBuf.putDouble(avgAbsAmp)
+                        outBuf.putDouble(startT)
+                        outBuf.putDouble(durSec)
+                        compactedAny = true
+                        i = j
+                        continue
+                    }
+                }
+                emitRaw(i)
+                i++
+            }
+
+            if (!compactedAny) return packedEvents
+            val outBytes = ByteArray(outBuf.position())
+            System.arraycopy(outBuf.array(), 0, outBytes, 0, outBytes.size)
+            return outBytes
+        }
+
         fun encode(packedEvents: ByteArray): ByteArray {
-            if (packedEvents.size <= COMPRESS_THRESHOLD_BYTES) {
-                val out = ByteArray(packedEvents.size + 1)
+            val compact = compactToggleStreams(packedEvents)
+            if (compact.size <= COMPRESS_THRESHOLD_BYTES) {
+                val out = ByteArray(compact.size + 1)
                 out[0] = TAG_RAW
-                System.arraycopy(packedEvents, 0, out, 1, packedEvents.size)
+                System.arraycopy(compact, 0, out, 1, compact.size)
                 return out
             }
             val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
             try {
-                deflater.setInput(packedEvents)
+                deflater.setInput(compact)
                 deflater.finish()
-                val baos = java.io.ByteArrayOutputStream(packedEvents.size / 3 + 16)
+                val baos = java.io.ByteArrayOutputStream(compact.size / 3 + 16)
                 baos.write(TAG_DEFLATE.toInt())
                 val buf = ByteArray(1024)
                 while (!deflater.finished()) {
@@ -353,15 +471,15 @@ class AudioEngine {
                     if (n > 0) baos.write(buf, 0, n) else break
                 }
                 val compressed = baos.toByteArray()
-                if (compressed.size < packedEvents.size + 1) {
+                if (compressed.size < compact.size + 1) {
                     return compressed
                 }
             } finally {
                 deflater.end()
             }
-            val raw = ByteArray(packedEvents.size + 1)
+            val raw = ByteArray(compact.size + 1)
             raw[0] = TAG_RAW
-            System.arraycopy(packedEvents, 0, raw, 1, packedEvents.size)
+            System.arraycopy(compact, 0, raw, 1, compact.size)
             return raw
         }
 

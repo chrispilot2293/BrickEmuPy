@@ -93,6 +93,34 @@ class WearSyncedStore(private val context: Context) {
         set(value) = prefs.edit().putBoolean("live_aod_refresh", value).apply()
 
     /**
+     * Shell Tap / Predator-Fend sensor trigger mode for Tamagotchi Angel, Umino, Morino, Genjintch:
+     *  - "both"      : Finger+Thumb Double-Pinch / Shell Knock Gesture + Fast Center Display Taps
+     *  - "pinch"     : Finger+Thumb Double-Pinch / Shell Knock Gesture only
+     *  - "rapid_tap" : Fast Repetitive Center Display Taps only
+     *  - "audio"     : Watch Microphone Acoustic Tap / Clap Detection
+     *  - "off"       : Disabled
+     */
+    var shellTapSensorMode: String
+        get() = prefs.getString("shell_tap_sensor_mode", "both") ?: "both"
+        set(value) = prefs.edit().putString("shell_tap_sensor_mode", value).apply()
+
+    fun shellTapModeDisplayName(mode: String = shellTapSensorMode): String = when (mode) {
+        "both" -> "Pinch + Fast Tap"
+        "pinch" -> "Pinch Gesture"
+        "rapid_tap" -> "Fast Center Tap"
+        "audio" -> "Mic Audio Tap"
+        "off" -> "Off"
+        else -> "Pinch + Fast Tap"
+    }
+
+    fun cycleShellTapMode(): String {
+        val order = listOf("both", "pinch", "rapid_tap", "audio", "off")
+        val next = order[(order.indexOf(shellTapSensorMode) + 1) % order.size]
+        shellTapSensorMode = next
+        return next
+    }
+
+    /**
      * Inverted AMOLED Always-On Display active pixel color mode:
      * "white" | "selected" | "cyan" | "mint" | "amber" | "pink"
      */

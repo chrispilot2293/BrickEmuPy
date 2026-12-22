@@ -38,7 +38,8 @@ class LcdSegment(
     val ramBit: Int,
     val primitives: List<SegmentPrimitive>,
     val bounds: RectF = RectF(),
-    var currentOpacity: Float = 0f
+    var currentOpacity: Float = 0f,
+    val isFilledRectOnly: Boolean = false
 )
 
 /**
@@ -85,6 +86,23 @@ class BrickSvgScene(
     private var cachedMatrixGhostBitmap: Bitmap? = null
     private var cachedMatrixGhostKey: String? = null
     private val cachedOutputBitmaps = mutableMapOf<String, Bitmap>()
+
+    // Reusable per-scene paints & cached circular-arc geometry (zero allocations in watch onDraw!)
+    private val sceneFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val sceneStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val sceneBmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val sceneTmpRect = RectF()
+
+    private class CachedArcGeometry(
+        val key: String,
+        val matRect: RectF,
+        val matScale: Float,
+        val iconTargetSize: Float,
+        val topPlacements: List<Triple<LcdSegment, Float, Float>>,
+        val botPlacements: List<Triple<LcdSegment, Float, Float>>
+    )
+
+    private var cachedArcGeo: CachedArcGeometry? = null
 
     fun getGhostBitmap(targetLcdWidth: Int, ghostColor: Int, ghostAlpha: Int): Bitmap? {
         val lcd = lcdDisplayBounds
@@ -563,6 +581,120 @@ class BrickSvgScene(
      * and curves the top & bottom status icons smoothly along the upper & lower circular edges
      * so NO icons are ever clipped by the round bezel!
      */
+    private fun getOrComputeArcGeometry(
+        layout: CircularLcdLayout,
+        diameter: Float,
+        radius: Float,
+        baseCx: Float,
+        baseCy: Float,
+        topInsetFrac: Float,
+        bottomInsetFrac: Float
+    ): CachedArcGeometry {
+        val key = "${diameter.toInt()}_${baseCx.toInt()}_${baseCy.toInt()}_${(topInsetFrac * 1000).toInt()}_${(bottomInsetFrac * 1000).toInt()}"
+        cachedArcGeo?.let { if (it.key == key) return it }
+
+        val mat = layout.matrixBounds
+        val matW = mat.width().coerceAtLeast(1f)
+        val matH = mat.height().coerceAtLeast(1f)
+        val matAspect = matW / matH
+
+        val iconTargetSize = (diameter * 0.068f).coerceIn(15f, 34f)
+        val edgePad = diameter * 0.010f
+        val trueArcR = (radius - iconTargetSize * 0.54f - edgePad).coerceAtLeast(radius * 0.72f)
+
+        val topInsetPx = diameter * topInsetFrac.coerceIn(0f, 0.22f)
+        val bottomInsetPx = diameter * bottomInsetFrac.coerceIn(0f, 0.22f)
+        val yTopMin = (baseCy - radius) + topInsetPx + iconTargetSize * 0.54f + edgePad
+        val yBotMax = (baseCy + radius) - bottomInsetPx - iconTargetSize * 0.54f + edgePad
+
+        val arcRx = trueArcR
+        val topRy = (baseCy - yTopMin).coerceIn(radius * 0.45f, trueArcR)
+        val botRy = (yBotMax - baseCy).coerceIn(radius * 0.45f, trueArcR)
+
+        val halfSpanDeg = if (matAspect >= 1.35f) 44f else 34f
+        val placedIconRects = ArrayList<RectF>(layout.topIcons.size + layout.bottomIcons.size)
+
+        fun computeArcPositions(
+            icons: List<LcdSegment>,
+            startDeg: Float,
+            endDeg: Float,
+            ry: Float
+        ): List<Triple<LcdSegment, Float, Float>> {
+            val n = icons.size
+            if (n == 0) return emptyList()
+            val out = ArrayList<Triple<LcdSegment, Float, Float>>(n)
+            for (i in 0 until n) {
+                val frac = if (n == 1) 0.5f else i.toFloat() / (n - 1).toFloat()
+                val deg = startDeg + (endDeg - startDeg) * frac
+                val rad = deg * (PI / 180.0)
+                val ix = baseCx + arcRx * cos(rad).toFloat()
+                val iy = baseCy + ry * sin(rad).toFloat()
+                out.add(Triple(icons[i], ix, iy))
+                val half = iconTargetSize * 0.50f
+                placedIconRects.add(RectF(ix - half, iy - half, ix + half, iy + half))
+            }
+            return out
+        }
+
+        val topPlacements = computeArcPositions(layout.topIcons, -90f - halfSpanDeg, -90f + halfSpanDeg, topRy)
+        val botPlacements = computeArcPositions(layout.bottomIcons, 90f + halfSpanDeg, 90f - halfSpanDeg, botRy)
+
+        val safeTopY = (baseCy - radius) + topInsetPx + if (layout.topIcons.isNotEmpty()) iconTargetSize * 0.95f else edgePad
+        val safeBotY = (baseCy + radius) - bottomInsetPx - if (layout.bottomIcons.isNotEmpty()) iconTargetSize * 0.95f else edgePad
+        val matCy = if (topInsetFrac == 0f && bottomInsetFrac == 0f) baseCy else (safeTopY + safeBotY) * 0.5f
+
+        val cornerLimitR = radius * 0.985f
+        val dyOffset = kotlin.math.abs(matCy - baseCy)
+        val qa = matAspect * matAspect + 1f
+        val qb = 2f * dyOffset
+        val qc = dyOffset * dyOffset - cornerLimitR * cornerLimitR
+        val disc = (qb * qb - 4f * qa * qc).coerceAtLeast(0f)
+        val maxHalfHFromCircle = ((-qb + sqrt(disc)) / (2f * qa)).coerceAtLeast(diameter * 0.15f)
+
+        var drawH = (maxHalfHFromCircle * 2f).coerceAtMost((safeBotY - safeTopY).coerceAtLeast(diameter * 0.25f))
+        var drawW = drawH * matAspect
+
+        val gap = diameter * 0.008f
+        val matRect = RectF()
+        for (attempt in 0 until 8) {
+            matRect.set(
+                baseCx - drawW * 0.5f,
+                matCy - drawH * 0.5f,
+                baseCx + drawW * 0.5f,
+                matCy + drawH * 0.5f
+            )
+            var collides = false
+            for (ir in placedIconRects) {
+                if (matRect.left - gap < ir.right && matRect.right + gap > ir.left &&
+                    matRect.top - gap < ir.bottom && matRect.bottom + gap > ir.top
+                ) {
+                    collides = true
+                    break
+                }
+            }
+            if (!collides) break
+            drawW *= 0.96f
+            drawH *= 0.96f
+        }
+        matRect.set(
+            baseCx - drawW * 0.5f,
+            matCy - drawH * 0.5f,
+            baseCx + drawW * 0.5f,
+            matCy + drawH * 0.5f
+        )
+
+        val geo = CachedArcGeometry(
+            key = key,
+            matRect = matRect,
+            matScale = drawW / matW,
+            iconTargetSize = iconTargetSize,
+            topPlacements = topPlacements,
+            botPlacements = botPlacements
+        )
+        cachedArcGeo = geo
+        return geo
+    }
+
     private fun drawCircularArcScene(
         canvas: Canvas,
         drawBounds: RectF,
@@ -582,8 +714,12 @@ class BrickSvgScene(
         val h = drawBounds.height()
         val diameter = min(w, h)
         val radius = diameter * 0.5f
-        val cx = drawBounds.centerX() + if (isAmbient) burnInShiftX else 0f
-        val cy = drawBounds.centerY() + if (isAmbient) burnInShiftY else 0f
+        val baseCx = drawBounds.centerX()
+        val baseCy = drawBounds.centerY()
+        val shiftX = if (isAmbient) burnInShiftX else 0f
+        val shiftY = if (isAmbient) burnInShiftY else 0f
+        val cx = baseCx + shiftX
+        val cy = baseCy + shiftY
 
         val activeColor = style.activePixelColor.toInt()
         val reflectorColor = if (style.useCustomReflector) style.reflectorColor.toInt() else authenticReflectorColor
@@ -592,129 +728,31 @@ class BrickSvgScene(
         val contrast = style.pixelContrast.coerceIn(0.4f, 1.0f)
         val ramSize = vram?.size ?: 0
 
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.FILL }
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE }
-        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val fillPaint = sceneFillPaint
+        val strokePaint = sceneStrokePaint
+        val bmpPaint = sceneBmpPaint
 
         // 1. Edge-to-edge circular LCD reflector (skipped in pure-black AMOLED AOD)
-        if (!isAmbient && fillCircularBackground) {
+        if (!isAmbient) {
             fillPaint.color = reflectorColor
             canvas.drawCircle(cx, cy, radius, fillPaint)
-            strokePaint.color = 0x2B000000
-            strokePaint.strokeWidth = diameter * 0.012f
-            canvas.drawCircle(cx, cy, radius - strokePaint.strokeWidth * 0.5f, strokePaint)
+            if (fillCircularBackground) {
+                strokePaint.color = 0x2B000000
+                strokePaint.strokeWidth = diameter * 0.012f
+                canvas.drawCircle(cx, cy, radius - strokePaint.strokeWidth * 0.5f, strokePaint)
+            }
         }
 
-        // 2. Place top & bottom status icons along the TRUE outer circular bezel edge
+        // 2. Cached circular-arc geometry (ZERO per-frame allocations!)
+        val geo = getOrComputeArcGeometry(layout, diameter, radius, baseCx, baseCy, topInsetFrac, bottomInsetFrac)
         val mat = layout.matrixBounds
-        val matW = mat.width().coerceAtLeast(1f)
-        val matH = mat.height().coerceAtLeast(1f)
-        val matAspect = matW / matH
+        val matRect = geo.matRect
+        val matScale = geo.matScale
+        val iconTargetSize = geo.iconTargetSize
 
-        val iconTargetSize = (diameter * 0.068f).coerceIn(15f, 34f)
-        val edgePad = diameter * 0.010f
-        val trueArcR = (radius - iconTargetSize * 0.54f - edgePad).coerceAtLeast(radius * 0.72f)
-
-        val topInsetPx = diameter * topInsetFrac.coerceIn(0f, 0.22f)
-        val bottomInsetPx = diameter * bottomInsetFrac.coerceIn(0f, 0.22f)
-        val yTopMin = (drawBounds.centerY() - radius) + topInsetPx + iconTargetSize * 0.54f + edgePad
-        val yBotMax = (drawBounds.centerY() + radius) - bottomInsetPx - iconTargetSize * 0.54f - edgePad
-
-        val arcRx = trueArcR
-        val topRy = (cy - yTopMin).coerceIn(radius * 0.45f, trueArcR)
-        val botRy = (yBotMax - cy).coerceIn(radius * 0.45f, trueArcR)
-
-        // Choose crescent angular span matching the LCD aspect ratio so icons hug the true upper/lower
-        // arcs cleanly while leaving the full corner-to-corner center open for the expanded LCD!
-        val halfSpanDeg = if (matAspect >= 1.35f) 44f else 34f
-        val placedIconRects = ArrayList<RectF>(layout.topIcons.size + layout.bottomIcons.size)
-
-        fun computeArcPositions(
-            icons: List<LcdSegment>,
-            startDeg: Float,
-            endDeg: Float,
-            ry: Float
-        ): List<Triple<LcdSegment, Float, Float>> {
-            val n = icons.size
-            if (n == 0) return emptyList()
-            val out = ArrayList<Triple<LcdSegment, Float, Float>>(n)
-            for (i in 0 until n) {
-                val frac = if (n == 1) 0.5f else i.toFloat() / (n - 1).toFloat()
-                val deg = startDeg + (endDeg - startDeg) * frac
-                val rad = deg * (PI / 180.0)
-                val ix = cx + arcRx * cos(rad).toFloat()
-                val iy = cy + ry * sin(rad).toFloat()
-                out.add(Triple(icons[i], ix, iy))
-                val half = iconTargetSize * 0.50f
-                placedIconRects.add(RectF(ix - half, iy - half, ix + half, iy + half))
-            }
-            return out
-        }
-
-        // Top true-edge arc: left -> 12 o'clock -> right
-        val topPlacements = computeArcPositions(layout.topIcons, -90f - halfSpanDeg, -90f + halfSpanDeg, topRy)
-        // Bottom true-edge arc: left -> 6 o'clock -> right
-        val botPlacements = computeArcPositions(layout.bottomIcons, 90f + halfSpanDeg, 90f - halfSpanDeg, botRy)
-
-        // 3. Expand the central Dot-Matrix LCD until its 4 corners reach the full circular display edges!
-        val safeTopY = (drawBounds.centerY() - radius) + topInsetPx + if (layout.topIcons.isNotEmpty()) iconTargetSize * 0.95f else edgePad
-        val safeBotY = (drawBounds.centerY() + radius) - bottomInsetPx - if (layout.bottomIcons.isNotEmpty()) iconTargetSize * 0.95f else edgePad
-        val matCy = if (topInsetFrac == 0f && bottomInsetFrac == 0f) cy else (safeTopY + safeBotY) * 0.5f
-
-        val cornerLimitR = radius * 0.985f
-        val dyOffset = kotlin.math.abs(matCy - cy)
-        // Closed-form maximum rectangle of aspect `matAspect` centered at (cx, matCy) whose 4 corners
-        // touch the circular bezel at `cornerLimitR`:
-        //   (matAspect * hh)^2 + (hh + dyOffset)^2 = cornerLimitR^2
-        val qa = matAspect * matAspect + 1f
-        val qb = 2f * dyOffset
-        val qc = dyOffset * dyOffset - cornerLimitR * cornerLimitR
-        val disc = (qb * qb - 4f * qa * qc).coerceAtLeast(0f)
-        val maxHalfHFromCircle = ((-qb + sqrt(disc)) / (2f * qa)).coerceAtLeast(diameter * 0.15f)
-
-        var drawH = (maxHalfHFromCircle * 2f).coerceAtMost((safeBotY - safeTopY).coerceAtLeast(diameter * 0.25f))
-        var drawW = drawH * matAspect
-
-        // Gentle collision refinement only if any icon box slightly touches the expanded LCD rect
-        val gap = diameter * 0.008f
-        val matRect = RectF()
-        for (attempt in 0 until 8) {
-            matRect.set(
-                cx - drawW * 0.5f,
-                matCy - drawH * 0.5f,
-                cx + drawW * 0.5f,
-                matCy + drawH * 0.5f
-            )
-            var collides = false
-            for (ir in placedIconRects) {
-                if (matRect.left - gap < ir.right && matRect.right + gap > ir.left &&
-                    matRect.top - gap < ir.bottom && matRect.bottom + gap > ir.top
-                ) {
-                    collides = true
-                    break
-                }
-            }
-            if (!collides) break
-            drawW *= 0.96f
-            drawH *= 0.96f
-        }
-        matRect.set(
-            cx - drawW * 0.5f,
-            matCy - drawH * 0.5f,
-            cx + drawW * 0.5f,
-            matCy + drawH * 0.5f
-        )
-
-        // Subtle rounded inner frame when circular background is disabled (e.g. inset watch app)
-        if (!isAmbient && !fillCircularBackground) {
-            fillPaint.color = reflectorColor
-            canvas.drawCircle(cx, cy, radius, fillPaint)
-        }
-
-        // 4. Draw central Dot-Matrix Grid (ghost + active pixels)
-        val matScale = drawW / matW
+        // 3. Draw central Dot-Matrix Grid (ghost + active pixels via ultra-fast drawRect path)
         canvas.save()
-        canvas.translate(matRect.left - mat.left * matScale, matRect.top - mat.top * matScale)
+        canvas.translate(matRect.left + shiftX - mat.left * matScale, matRect.top + shiftY - mat.top * matScale)
         canvas.scale(matScale, matScale)
 
         if (!isAmbient && ghostAlpha > 0) {
@@ -726,46 +764,60 @@ class BrickSvgScene(
 
         if (ramSize > 0 || useSegmentOpacities) {
             val baseColor = if (isAmbient) ambientPixelColor else activeColor
+            val baseRgb = baseColor and 0x00FFFFFF
             if (useSegmentOpacities && !isAmbient) {
-                for (seg in layout.matrixSegments) {
+                val segs = layout.matrixSegments
+                for (i in segs.indices) {
+                    val seg = segs[i]
                     val o = seg.currentOpacity
                     if (o <= 0.004f) continue
                     val smooth = o * o * (3f - 2f * o)
                     val alpha = (smooth * contrast * 255f).toInt().coerceIn(0, 255)
                     if (alpha > 0) {
-                        val c = (baseColor and 0x00FFFFFF) or (alpha shl 24)
+                        val c = baseRgb or (alpha shl 24)
                         fillPaint.color = c
-                        strokePaint.color = c
-                        drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                        if (seg.isFilledRectOnly) {
+                            canvas.drawRect(seg.bounds, fillPaint)
+                        } else {
+                            strokePaint.color = c
+                            drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                        }
                     }
                 }
             } else {
                 val activeAlpha = if (isAmbient) 255 else (contrast * 255f).toInt().coerceIn(0, 255)
-                val colorInt = (baseColor and 0x00FFFFFF) or (activeAlpha shl 24)
+                val colorInt = baseRgb or (activeAlpha shl 24)
                 fillPaint.color = colorInt
                 strokePaint.color = colorInt
-                for (seg in layout.matrixSegments) {
+                val segs = layout.matrixSegments
+                for (i in segs.indices) {
+                    val seg = segs[i]
                     val active = if (useSegmentOpacities) seg.currentOpacity > 0.15f else (
                         seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)
                         )
                     if (active) {
-                        drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                        if (seg.isFilledRectOnly) {
+                            canvas.drawRect(seg.bounds, fillPaint)
+                        } else {
+                            drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                        }
                     }
                 }
             }
         }
         canvas.restore()
 
-        // 5. Draw Top & Bottom Status Icons curved along the circular watch edges (ghost + active!)
+        // 4. Draw Top & Bottom Status Icons curved along the true circular bezel edge
         fun drawArcIcons(placements: List<Triple<LcdSegment, Float, Float>>) {
-            for ((seg, ix, iy) in placements) {
+            for (idx in placements.indices) {
+                val (seg, ix, iy) = placements[idx]
                 val b = seg.bounds
                 val bw = b.width().coerceAtLeast(1f)
                 val bh = b.height().coerceAtLeast(1f)
                 val scale = min(iconTargetSize / bw, iconTargetSize / bh)
 
                 canvas.save()
-                canvas.translate(ix, iy)
+                canvas.translate(ix + shiftX, iy + shiftY)
                 canvas.scale(scale, scale)
                 canvas.translate(-b.centerX(), -b.centerY())
 
@@ -804,11 +856,15 @@ class BrickSvgScene(
             }
         }
 
-        drawArcIcons(topPlacements)
-        drawArcIcons(botPlacements)
+        drawArcIcons(geo.topPlacements)
+        drawArcIcons(geo.botPlacements)
     }
 
     private fun drawSegmentFast(canvas: Canvas, seg: LcdSegment, fillPaint: Paint, strokePaint: Paint) {
+        if (seg.isFilledRectOnly) {
+            canvas.drawRect(seg.bounds, fillPaint)
+            return
+        }
         for (prim in seg.primitives) {
             if (prim.hasFill) canvas.drawPath(prim.path, fillPaint)
             if (prim.hasStroke) {
@@ -927,6 +983,8 @@ class BrickSvgScene(
             var activeSegmentByte = -1
             var activeSegmentBit = -1
             var activeSegmentPrimitives = mutableListOf<SegmentPrimitive>()
+            var activeSegmentSimpleRect = false
+            val matValues = FloatArray(9)
 
             var activeButtonDepth = -1
             var activeButtonId: String? = null
@@ -1011,6 +1069,7 @@ class BrickSvgScene(
                                 activeSegmentByte = rByte
                                 activeSegmentBit = rBit
                                 activeSegmentPrimitives = mutableListOf()
+                                activeSegmentSimpleRect = false
                                 if (skipBodyDepth == -1) skipBodyDepth = depth
                             }
                         }
@@ -1040,6 +1099,8 @@ class BrickSvgScene(
                         if (needsGeometry && (tagName in SHAPE_TAGS || tagName == "use")) {
                             val resolvedPath: Path?
                             val effectiveAttrs: Map<String, String>
+                            var shapeTagForRectCheck = tagName
+                            var shapeMatForRectCheck = localMat
                             if (tagName == "use") {
                                 val refId = (attrs["xlink:href"] ?: attrs["href"])?.removePrefix("#")
                                 val target = if (refId != null) defShapesById[refId] else null
@@ -1054,6 +1115,8 @@ class BrickSvgScene(
                                         useMat.preConcat(parseTransform(t))
                                     }
                                     resolvedPath = buildShapePath(target.first, target.second, useMat)
+                                    shapeTagForRectCheck = target.first
+                                    shapeMatForRectCheck = useMat
                                     // Merge target attributes with <use> overrides (fill/stroke)
                                     val merged = LinkedHashMap<String, String>(target.second)
                                     merged.putAll(attrs)
@@ -1100,6 +1163,21 @@ class BrickSvgScene(
                                         "round" -> Paint.Join.ROUND
                                         "bevel" -> Paint.Join.BEVEL
                                         else -> Paint.Join.MITER
+                                    }
+                                    if (activeSegmentPrimitives.isEmpty() && hasFill && !hasStroke) {
+                                        shapeMatForRectCheck.getValues(matValues)
+                                        val axisAligned = kotlin.math.abs(matValues[Matrix.MSKEW_X]) < 1e-4f &&
+                                            kotlin.math.abs(matValues[Matrix.MSKEW_Y]) < 1e-4f
+                                        if (axisAligned) {
+                                            activeSegmentSimpleRect = when (shapeTagForRectCheck) {
+                                                "rect" -> (effectiveAttrs["rx"]?.toFloatOrNull() ?: 0f) == 0f &&
+                                                    (effectiveAttrs["ry"]?.toFloatOrNull() ?: 0f) == 0f
+                                                "path" -> isAxisAlignedRectPathData(effectiveAttrs["d"])
+                                                else -> false
+                                            }
+                                        }
+                                    } else {
+                                        activeSegmentSimpleRect = false
                                     }
                                     activeSegmentPrimitives.add(
                                         SegmentPrimitive(
@@ -1194,13 +1272,15 @@ class BrickSvgScene(
                                         ramByte = activeSegmentByte,
                                         ramBit = activeSegmentBit,
                                         primitives = activeSegmentPrimitives,
-                                        bounds = segBounds
+                                        bounds = segBounds,
+                                        isFilledRectOnly = activeSegmentSimpleRect && activeSegmentPrimitives.size == 1 && !segBounds.isEmpty
                                     )
                                 )
                             }
                             activeSegmentDepth = -1
                             activeSegmentByte = -1
                             activeSegmentBit = -1
+                            activeSegmentSimpleRect = false
                         }
 
                         if (depth == activeButtonDepth) {
@@ -1371,6 +1451,39 @@ class BrickSvgScene(
         }
 
         private val SHAPE_TAGS = setOf("path", "rect", "circle", "ellipse", "polygon", "polyline", "line")
+
+        /**
+         * Returns true when an SVG path string encodes a single closed axis-aligned rectangle
+         * (e.g. "M182.4 362.5H172.4V372.5H182.4V362.5Z"), allowing GPU drawRect() fast-path.
+         */
+        internal fun isAxisAlignedRectPathData(d: String?): Boolean {
+            if (d.isNullOrBlank() || d.length > 96) return false
+            var mCount = 0
+            var hCount = 0
+            var vCount = 0
+            var zCount = 0
+            for (i in d.indices) {
+                val c = d[i]
+                when (c) {
+                    'M', 'm' -> {
+                        mCount++
+                        if (mCount > 1) return false
+                    }
+                    'H', 'h' -> {
+                        hCount++
+                        if (hCount > 2) return false
+                    }
+                    'V', 'v' -> {
+                        vCount++
+                        if (vCount > 2) return false
+                    }
+                    'Z', 'z' -> zCount++
+                    in '0'..'9', '.', '-', '+', ' ', ',', '\t', '\n', '\r' -> {}
+                    else -> return false
+                }
+            }
+            return mCount == 1 && zCount >= 1 && (hCount + vCount) in 3..4 && hCount in 1..2 && vCount in 1..2
+        }
 
         private fun buildShapePath(tag: String, attrs: Map<String, String>, matrix: Matrix): Path? {
             val path = when (tag) {

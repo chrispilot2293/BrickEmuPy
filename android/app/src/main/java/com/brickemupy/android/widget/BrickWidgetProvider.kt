@@ -6,7 +6,12 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
+import android.util.SizeF
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import com.brickemupy.android.MainActivity
@@ -16,22 +21,27 @@ import com.brickemupy.android.data.SettingsStore
 import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.model.ControlDefaults
 import com.brickemupy.android.renderer.BrickSvgScene
+import com.brickemupy.android.renderer.FaceplateButtonBounds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Hybrid Real-Time + Broadcast-Fallback Home Screen Widget Provider:
- *  - Every interactive button (A, B, C, Mute, Refresh) uses PendingIntent.getBroadcast (NEVER
- *    PendingIntent.getForegroundService!) so taps are 100% reliable on Android 12–16!
- *  - Continuous real-time LCD updates & live audio are driven by BrickWidgetLiveService using
- *    clean single-layout partiallyUpdateAppWidget() calls that never break button PendingIntents.
- *  - If Android ever stops BrickWidgetLiveService in the background, button presses STILL execute
- *    immediately via headless snapshot stepping and restart live updates automatically.
+ * Hybrid Real-Time + Broadcast-Fallback Home Screen Widget Provider supporting BOTH:
+ *  1. Framed Live Widget (header, mute/refresh pills, full SVG or full-screen LCD, quick buttons)
+ *  2. Frameless On-Shell Widget (transparent aspect-preserving SVG casing with 1:1 on-shell button
+ *     hitboxes + LCD tap to open full app)
+ *
+ * Reliability guarantees on Android 12–16:
+ *  - EVERY interactive button (framed A/B/C/Mute/Refresh AND frameless on-shell SVG buttons) uses
+ *    PendingIntent.getBroadcast (NEVER PendingIntent.getForegroundService!).
+ *  - ALWAYS pushes a single-layout RemoteViews (NEVER RemoteViews(Map<SizeF, RemoteViews>)) so
+ *    BrickWidgetLiveService's partiallyUpdateAppWidget() live frame swaps NEVER break button clicks!
  */
 class BrickWidgetProvider : AppWidgetProvider() {
 
@@ -44,6 +54,13 @@ class BrickWidgetProvider : AppWidgetProvider() {
         const val EXTRA_LAUNCH_GAME_ID = "extra_launch_game_id"
 
         private const val MAX_WIDGET_BITMAP_PIXELS = 155_000f // ~620 KB ARGB_8888, safely below 1 MB Binder limit
+
+        private val SVG_BTN_HIT_IDS = intArrayOf(
+            R.id.svg_btn_hit_0, R.id.svg_btn_hit_1, R.id.svg_btn_hit_2, R.id.svg_btn_hit_3,
+            R.id.svg_btn_hit_4, R.id.svg_btn_hit_5, R.id.svg_btn_hit_6, R.id.svg_btn_hit_7,
+            R.id.svg_btn_hit_8, R.id.svg_btn_hit_9, R.id.svg_btn_hit_10, R.id.svg_btn_hit_11,
+            R.id.svg_btn_hit_12, R.id.svg_btn_hit_13, R.id.svg_btn_hit_14, R.id.svg_btn_hit_15
+        )
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -86,6 +103,141 @@ class BrickWidgetProvider : AppWidgetProvider() {
             return bmpW to bmpH
         }
 
+        /**
+         * Selects clickable on-shell SVG buttons for the frameless widget, excluding full-screen
+         * sensor frames (screenFrame) and oversized decorative bounds so real physical shell buttons
+         * are never obscured, and sorting largest-first so compact tactile buttons sit on top.
+         */
+        internal fun filterInteractiveShellButtons(
+            buttons: List<FaceplateButtonBounds>,
+            viewBoxWidth: Float,
+            viewBoxHeight: Float
+        ): List<FaceplateButtonBounds> {
+            val totalArea = (viewBoxWidth * viewBoxHeight).coerceAtLeast(1f)
+            return buttons
+                .filter { b ->
+                    !b.buttonId.equals("screenFrame", ignoreCase = true) &&
+                        !b.bounds.isEmpty &&
+                        (b.bounds.width() * b.bounds.height()) < totalArea * 0.48f
+                }
+                .sortedByDescending { it.bounds.width() * it.bounds.height() }
+        }
+
+        private fun resolveCurrentWidgetSizeDp(context: Context, opts: Bundle): Pair<Float, Float> {
+            val isLand = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                @Suppress("DEPRECATION")
+                val sizes = opts.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+                if (!sizes.isNullOrEmpty()) {
+                    val chosen = if (isLand) {
+                        sizes.maxByOrNull { it.width - it.height } ?: sizes.first()
+                    } else {
+                        sizes.maxByOrNull { it.height - it.width } ?: sizes.first()
+                    }
+                    if (chosen.width >= 40f && chosen.height >= 40f) {
+                        return chosen.width to chosen.height
+                    }
+                }
+            }
+            val wDp = opts.getInt(
+                if (isLand) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
+                200
+            ).toFloat().coerceAtLeast(96f)
+            val hDp = opts.getInt(
+                if (isLand) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
+                260
+            ).toFloat().coerceAtLeast(96f)
+            return wDp to hDp
+        }
+
+        private fun buildFramelessRemoteViews(
+            context: Context,
+            appWidgetId: Int,
+            wDp: Float,
+            hDp: Float,
+            scene: BrickSvgScene,
+            bmp: Bitmap,
+            launchPi: PendingIntent
+        ): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.widget_brick_frameless)
+            views.setImageViewBitmap(R.id.widget_device_image, bmp)
+
+            val safeW = wDp.coerceAtLeast(96f)
+            val safeH = hDp.coerceAtLeast(96f)
+            val (svgLeft, svgTop, svgScale) = scene.computeDeviceFitTransform(safeW, safeH)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Direct LCD screen tap target opens MainActivity straight into this handheld
+                val lcd = scene.lcdDisplayBounds
+                val lcdL = (svgLeft + lcd.left * svgScale).coerceIn(0f, safeW - 12f)
+                val lcdT = (svgTop + lcd.top * svgScale).coerceIn(0f, safeH - 12f)
+                val lcdW = (lcd.width() * svgScale).coerceIn(24f, safeW - lcdL)
+                val lcdH = (lcd.height() * svgScale).coerceIn(24f, safeH - lcdT)
+
+                views.setViewVisibility(R.id.svg_lcd_hit, View.VISIBLE)
+                views.setViewLayoutMargin(R.id.svg_lcd_hit, RemoteViews.MARGIN_LEFT, lcdL, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutMargin(R.id.svg_lcd_hit, RemoteViews.MARGIN_TOP, lcdT, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(R.id.svg_lcd_hit, lcdW, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.svg_lcd_hit, lcdH, TypedValue.COMPLEX_UNIT_DIP)
+                views.setOnClickPendingIntent(R.id.svg_lcd_hit, launchPi)
+
+                // Map up to 16 independent on-shell button hitboxes 1:1 over the drawn SVG buttons
+                // using reliable BroadcastReceiver PendingIntents (NEVER getForegroundService!)
+                val buttons = filterInteractiveShellButtons(scene.buttonBounds, scene.viewBoxWidth, scene.viewBoxHeight)
+                    .take(SVG_BTN_HIT_IDS.size)
+                val minTapDp = 30f
+                for (i in SVG_BTN_HIT_IDS.indices) {
+                    val hitId = SVG_BTN_HIT_IDS[i]
+                    val btn = buttons.getOrNull(i)
+                    if (btn != null) {
+                        val rawL = svgLeft + btn.bounds.left * svgScale
+                        val rawT = svgTop + btn.bounds.top * svgScale
+                        val rawW = btn.bounds.width() * svgScale
+                        val rawH = btn.bounds.height() * svgScale
+                        val cx = rawL + rawW * 0.5f
+                        val cy = rawT + rawH * 0.5f
+
+                        val hitW = max(rawW * 1.22f, minTapDp).coerceAtMost(safeW)
+                        val hitH = max(rawH * 1.22f, minTapDp).coerceAtMost(safeH)
+                        val leftDp = (cx - hitW * 0.5f).coerceIn(0f, (safeW - hitW).coerceAtLeast(0f))
+                        val topDp = (cy - hitH * 0.5f).coerceIn(0f, (safeH - hitH).coerceAtLeast(0f))
+
+                        views.setViewVisibility(hitId, View.VISIBLE)
+                        views.setViewLayoutMargin(hitId, RemoteViews.MARGIN_LEFT, leftDp, TypedValue.COMPLEX_UNIT_DIP)
+                        views.setViewLayoutMargin(hitId, RemoteViews.MARGIN_TOP, topDp, TypedValue.COMPLEX_UNIT_DIP)
+                        views.setViewLayoutWidth(hitId, hitW, TypedValue.COMPLEX_UNIT_DIP)
+                        views.setViewLayoutHeight(hitId, hitH, TypedValue.COMPLEX_UNIT_DIP)
+                        views.setContentDescription(hitId, ControlDefaults.friendlyLabel(btn.buttonId))
+
+                        val btnIntent = Intent(context, BrickWidgetProvider::class.java).apply {
+                            action = ACTION_WIDGET_BUTTON
+                            putExtra(EXTRA_WIDGET_ID, appWidgetId)
+                            putExtra(EXTRA_BUTTON_ID, btn.buttonId)
+                        }
+                        views.setOnClickPendingIntent(
+                            hitId,
+                            PendingIntent.getBroadcast(
+                                context,
+                                appWidgetId * 100 + 20 + i,
+                                btnIntent,
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                            )
+                        )
+                    } else {
+                        views.setViewVisibility(hitId, View.GONE)
+                    }
+                }
+            } else {
+                // Pre-Android 12 fallback: tap device to open full app
+                views.setOnClickPendingIntent(R.id.widget_device_image, launchPi)
+                views.setViewVisibility(R.id.svg_lcd_hit, View.GONE)
+                for (hitId in SVG_BTN_HIT_IDS) {
+                    views.setViewVisibility(hitId, View.GONE)
+                }
+            }
+            return views
+        }
+
         internal suspend fun renderAndPushWidget(
             context: Context,
             appWidgetManager: AppWidgetManager,
@@ -95,7 +247,6 @@ class BrickWidgetProvider : AppWidgetProvider() {
             scene: BrickSvgScene? = null,
             vramOverride: ByteArray? = null
         ) {
-            val views = RemoteViews(context.packageName, R.layout.widget_brick)
             val settingsStore = SettingsStore(context)
             val prefs = runCatching { settingsStore.stateFlow.first() }.getOrNull() ?: return
             val repo = GameRepository(context)
@@ -107,22 +258,24 @@ class BrickWidgetProvider : AppWidgetProvider() {
                 ?: catalog.firstOrNull { it.isPlayable }
 
             if (targetGame == null) {
-                views.setTextViewText(R.id.widget_title, "BrickEmuPy")
-                appWidgetManager.updateAppWidget(appWidgetId, views)
+                val emptyViews = RemoteViews(context.packageName, R.layout.widget_brick)
+                emptyViews.setTextViewText(R.id.widget_title, "BrickEmuPy")
+                appWidgetManager.updateAppWidget(appWidgetId, emptyViews)
                 return
             }
 
-            val fullScreenLcd = widgetCfg?.fullScreenLcd ?: false
+            val frameless = widgetCfg?.framelessSvgButtons ?: false
+            val fullScreenLcd = (widgetCfg?.fullScreenLcd ?: false) && !frameless
             val showQuickBtns = widgetCfg?.showQuickButtons ?: true
             val soundEnabled = widgetCfg?.soundEnabled ?: true
-            views.setTextViewText(R.id.widget_title, targetGame.displayName)
-            views.setTextViewText(R.id.widget_btn_mute, if (soundEnabled) "🔊" else "🔇")
 
             var ownedScene: BrickSvgScene? = null
             var resolvedConfigJson: String? = null
             val activeScene = scene ?: run {
                 val prepared = runCatching { repo.prepareSession(targetGame, prefs) }.getOrNull() ?: run {
-                    appWidgetManager.updateAppWidget(appWidgetId, views)
+                    val fallbackViews = RemoteViews(context.packageName, R.layout.widget_brick)
+                    fallbackViews.setTextViewText(R.id.widget_title, targetGame.displayName)
+                    appWidgetManager.updateAppWidget(appWidgetId, fallbackViews)
                     return
                 }
                 ownedScene = prepared.svgScene
@@ -161,9 +314,7 @@ class BrickWidgetProvider : AppWidgetProvider() {
                     style = prefs.lcdStyle,
                     fullScreenLcd = fullScreenLcd
                 )
-                views.setImageViewBitmap(R.id.widget_device_image, bmp)
 
-                // Tap device image or title -> open MainActivity straight into this handheld
                 val launchIntent = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                     putExtra(EXTRA_LAUNCH_GAME_ID, targetGame.id)
@@ -174,6 +325,27 @@ class BrickWidgetProvider : AppWidgetProvider() {
                     launchIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
+
+                if (frameless) {
+                    val opts = appWidgetManager.getAppWidgetOptions(appWidgetId)
+                    val (wDp, hDp) = resolveCurrentWidgetSizeDp(context, opts)
+                    val rv = buildFramelessRemoteViews(
+                        context = context,
+                        appWidgetId = appWidgetId,
+                        wDp = wDp,
+                        hDp = hDp,
+                        scene = activeScene,
+                        bmp = bmp,
+                        launchPi = launchPi
+                    )
+                    appWidgetManager.updateAppWidget(appWidgetId, rv)
+                    return
+                }
+
+                val views = RemoteViews(context.packageName, R.layout.widget_brick)
+                views.setTextViewText(R.id.widget_title, targetGame.displayName)
+                views.setTextViewText(R.id.widget_btn_mute, if (soundEnabled) "🔊" else "🔇")
+                views.setImageViewBitmap(R.id.widget_device_image, bmp)
                 views.setOnClickPendingIntent(R.id.widget_device_image, launchPi)
                 views.setOnClickPendingIntent(R.id.widget_title, launchPi)
 

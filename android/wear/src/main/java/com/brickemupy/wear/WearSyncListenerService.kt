@@ -13,7 +13,7 @@ import kotlinx.coroutines.tasks.await
 /**
  * Background WearableListenerService on Wear OS that receives:
  *  - ROM + SVG + live CPU/EEPROM state ZIP bundles pushed from the paired phone over ChannelClient
- *  - Real-time 256-byte live VRAM frames pushed from the phone during Live Mirror Mode
+ *  - Real-time 256-byte live VRAM frames pushed from the phone during Live Mirror Mode & Watch Face Sync
  */
 class WearSyncListenerService : WearableListenerService() {
 
@@ -27,11 +27,16 @@ class WearSyncListenerService : WearableListenerService() {
         const val PATH_LIVE_AUDIO = "/brickemupy/mirror/audio"
         const val PATH_LIVE_AUDIO_RESET = "/brickemupy/mirror/audio_reset"
         const val PATH_REMOTE_INPUT = "/brickemupy/mirror/input"
+        const val PATH_WATCHFACE_CMD = "/brickemupy/watchface/cmd"
+        const val PATH_WATCHFACE_TICK = "/brickemupy/watchface/tick"
+        const val PATH_WATCHFACE_SUB = "/brickemupy/watchface/sub"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var lastComplicationRefreshMs = 0L
+    @Volatile
+    private var lastSavedVram: ByteArray? = null
 
     override fun onChannelOpened(channel: ChannelClient.Channel) {
         if (channel.path != PATH_SYNC_BUNDLE) return
@@ -53,11 +58,16 @@ class WearSyncListenerService : WearableListenerService() {
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
         if (messageEvent.path == PATH_LIVE_VRAM && messageEvent.data.isNotEmpty()) {
-            WearSyncBus.notifyLiveVram(messageEvent.data)
+            val copy = messageEvent.data.copyOf()
+            WearSyncBus.notifyLiveVram(copy)
+            WatchFaceLiveUpdater.notifyFreshVramArrived()
+
+            val prev = lastSavedVram
+            val changed = prev == null || !prev.contentEquals(copy)
             val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastComplicationRefreshMs > 900L) {
+            if (changed && (now - lastComplicationRefreshMs > 550L)) {
                 lastComplicationRefreshMs = now
-                val copy = messageEvent.data.copyOf()
+                lastSavedVram = copy
                 scope.launch {
                     val store = WearSyncedStore(applicationContext)
                     store.activeGameId?.let { id -> store.saveLastVram(id, copy) }

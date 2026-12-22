@@ -144,7 +144,8 @@ class AndroidEmulatorSession:
 
     # --- Interconnect callbacks ---
     def audio_handler(self, channel, data):
-        rel_time_sec = (self._last_tick - self._start_ns) / 1e9
+        batch_cyc = getattr(self._cpu, "_batch_cycles", 0.0) if self._cpu is not None else 0.0
+        rel_time_sec = (self._last_tick + batch_cyc * self._cycle_time_ns - self._start_ns) / 1e9
         if data:
             flags = 2 if data[1] else 0
             freq = float(data[0])
@@ -292,6 +293,7 @@ class AndroidEmulatorSession:
         self._emit_vram(force=True)
 
         cpu_clock = self._cpu.clock
+        cpu_clock_batch = getattr(self._cpu, "clock_batch", None)
         emit_clock = self._interconnect.emit_clock
         has_clock_devices = bool(self._interconnect._clock_devices)
         perf_ns = perf_counter_ns
@@ -321,15 +323,23 @@ class AndroidEmulatorSession:
                 cycle_time = self._cycle_time_ns
                 last_tick = self._last_tick
 
-                # Run up to the current wall clock or next display tick without calling perf_ns()
-                # on every instruction (checked every 64 instructions instead -> ~98% fewer syscalls),
-                # while keeping self._last_tick updated per instruction for exact SPLB32 audio timing!
+                # Run up to the current wall clock or next display tick with minimal Python loop overhead
                 target_tick = ns if ns < next_display else next_display
 
                 if last_tick < target_tick:
                     step_count = 0
                     with self._state_lock:
-                        if has_clock_devices:
+                        if (not has_clock_devices) and (cpu_clock_batch is not None):
+                            while last_tick < target_tick:
+                                needed_cycles = (target_tick - last_tick) / cycle_time
+                                chunk_cycles = needed_cycles if needed_cycles < 4096.0 else 4096.0
+                                cycles = cpu_clock_batch(chunk_cycles)
+                                last_tick += cycles * cycle_time
+                                self._last_tick = last_tick
+                                ns = perf_ns()
+                                if ns >= next_display:
+                                    break
+                        elif has_clock_devices:
                             while last_tick < target_tick:
                                 cycles = cpu_clock()
                                 last_tick += cycles * cycle_time
@@ -532,17 +542,35 @@ def run_headless_snapshot(
 
     clock_hz = float(cfg["clock"])
     cpu_clock = cpu.clock
+    cpu_clock_batch = getattr(cpu, "clock_batch", None)
     emit_clock = interconnect.emit_clock
+    has_clock_devices = bool(interconnect._clock_devices)
 
     def advance_ms(ms: int):
         target_cycles = int(clock_hz * (ms / 1000.0))
-        done = 0
-        # Cap wall time at 350ms so widget update never stalls BroadcastReceiver
+        done = 0.0
+        # Cap wall time at 350ms so widget/watchface update never stalls BroadcastReceiver
         deadline = perf_counter_ns() + 350_000_000
-        while done < target_cycles and perf_counter_ns() < deadline:
-            c = cpu_clock()
-            done += c
-            emit_clock(c)
+        if (not has_clock_devices) and (cpu_clock_batch is not None):
+            while done < target_cycles and perf_counter_ns() < deadline:
+                rem = target_cycles - done
+                done += cpu_clock_batch(rem if rem < 8192.0 else 8192.0)
+        elif has_clock_devices:
+            steps = 0
+            while done < target_cycles:
+                c = cpu_clock()
+                done += c
+                emit_clock(c)
+                steps += 1
+                if (steps & 255) == 0 and perf_counter_ns() >= deadline:
+                    break
+        else:
+            steps = 0
+            while done < target_cycles:
+                done += cpu_clock()
+                steps += 1
+                if (steps & 255) == 0 and perf_counter_ns() >= deadline:
+                    break
 
     if press_button:
         interconnect.emit_input(press_button, True)

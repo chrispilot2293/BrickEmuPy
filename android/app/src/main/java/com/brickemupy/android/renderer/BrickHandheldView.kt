@@ -393,6 +393,11 @@ class BrickHandheldView(context: Context) : View(context) {
 
     private fun drawSegmentPrimitives(canvas: Canvas, seg: LcdSegment, rgbColor: Int, alpha: Int) {
         val colorWithAlpha = (rgbColor and 0x00FFFFFF) or (alpha shl 24)
+        if (seg.isFilledRectOnly) {
+            segFillPaint.color = colorWithAlpha
+            canvas.drawRect(seg.bounds, segFillPaint)
+            return
+        }
         for (prim in seg.primitives) {
             if (prim.hasFill) {
                 segFillPaint.color = colorWithAlpha
