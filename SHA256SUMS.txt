@@ -1,2 +1,2 @@
-eed81c5c7c820a6979302c4d0f3369a7a08a9d81958d6a6036d810252d4965b1  BrickEmuPy-Android-v1.3.0-signed.apk
-906d17009109dbf7cfa455a965c00297a618a81d3892a849d002c88baf9c6627  BrickEmuPy-WearOS-v1.3.0-signed.apk
+61cec43a3d425066ab46127921c607e7db8c6b909ddfd2858d5386ed5f05f498  BrickEmuPy-Android-v1.4.0-signed.apk
+df18810623babb56206f73a08ec3aa9200e70503c51b54f13282aada751c41bc  BrickEmuPy-WearOS-v1.4.0-signed.apk
