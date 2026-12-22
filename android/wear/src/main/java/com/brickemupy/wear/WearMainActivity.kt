@@ -314,6 +314,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var liveMirror by remember { mutableStateOf(store.liveMirrorMode) }
         var swipeControls by remember { mutableStateOf(store.swipeControlsEnabled) }
         var wfFullScreen by remember { mutableStateOf(store.watchFaceFullScreenLcd) }
+        var wfArcIcons by remember { mutableStateOf(store.watchFaceArcIcons) }
         var wfAodColorId by remember { mutableStateOf(store.watchFaceAodColorId) }
         var muted by remember { mutableStateOf(store.audioMuted) }
         var showMenu by remember { mutableStateOf(false) }
@@ -506,9 +507,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     )
                     if (prepared != null) {
                         Canvas(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(top = 38.dp, bottom = 22.dp, start = 18.dp, end = 18.dp)
+                            modifier = Modifier.fillMaxSize()
                         ) {
                             drawIntoCanvas { c ->
                                 prepared.svgScene.drawWatchFaceScene(
@@ -520,7 +519,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                     isAmbient = true,
                                     ambientPixelColor = aodPixelColor,
                                     burnInShiftX = shiftX,
-                                    burnInShiftY = shiftY
+                                    burnInShiftY = shiftY,
+                                    wrapIconsInArc = wfArcIcons,
+                                    fillCircularBackground = false,
+                                    topInsetFrac = 0.14f,
+                                    bottomInsetFrac = 0.06f
                                 )
                             }
                         }
@@ -534,6 +537,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     liveMirror = liveMirror,
                     swipeControls = swipeControls,
                     wfFullScreen = wfFullScreen,
+                    wfArcIcons = wfArcIcons,
                     wfAodColorLabel = store.aodColorDisplayName(wfAodColorId),
                     muted = muted,
                     onToggleLiveMirror = {
@@ -561,9 +565,17 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         val next = !wfFullScreen
                         wfFullScreen = next
                         store.watchFaceFullScreenLcd = next
+                        BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                    },
+                    onToggleArcIcons = {
+                        val next = !wfArcIcons
+                        wfArcIcons = next
+                        store.watchFaceArcIcons = next
+                        BrickComplicationRefresher.requestLcdRefresh(applicationContext)
                     },
                     onCycleWatchFaceAodColor = {
                         wfAodColorId = store.cycleWatchFaceAodColor()
+                        BrickComplicationRefresher.requestLcdRefresh(applicationContext)
                     },
                     onToggleMute = {
                         muted = !muted
@@ -607,20 +619,22 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     val (btnA, btnB, btnC) = remember(prepared.buttonIds) {
                         ControlDefaults.resolveAbcButtons(prepared.buttonIds)
                     }
+                    val useCircularFill = fullScreenLcd && wfArcIcons && prepared.svgScene.circularLayout != null
 
                     // Edge-to-edge crisp LCD / Handheld View
                     AndroidView(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(
-                                top = if (fullScreenLcd) 18.dp else 6.dp,
-                                bottom = if (fullScreenLcd) 38.dp else 34.dp,
+                                top = if (useCircularFill) 0.dp else if (fullScreenLcd) 18.dp else 6.dp,
+                                bottom = if (useCircularFill) 0.dp else if (fullScreenLcd) 38.dp else 34.dp,
                                 start = if (fullScreenLcd) 0.dp else 4.dp,
                                 end = if (fullScreenLcd) 0.dp else 4.dp
                             ),
                         factory = { ctx ->
                             BrickHandheldView(ctx).apply {
                                 lowPowerWatchMode = true
+                                circularArcIconsMode = wfArcIcons
                                 onButtonPressed = { id -> pressActiveButton(id) }
                                 onButtonReleased = { id -> releaseActiveButton(id) }
                                 viewRef = WeakReference(this)
@@ -630,6 +644,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             view.lowPowerWatchMode = true
                             view.lcdStyle = store.lcdStyle
                             view.fullScreenLcdMode = fullScreenLcd
+                            view.circularArcIconsMode = wfArcIcons
                             view.controlSettings = GlobalControlSettings(
                                 directFaceplateTouch = !fullScreenLcd && !swipeControls
                             )
@@ -963,12 +978,14 @@ private fun WearQuickMenu(
     liveMirror: Boolean,
     swipeControls: Boolean,
     wfFullScreen: Boolean,
+    wfArcIcons: Boolean,
     wfAodColorLabel: String,
     muted: Boolean,
     onToggleLiveMirror: () -> Unit,
     onToggleSwipeControls: () -> Unit,
     onToggleFullScreen: () -> Unit,
     onToggleWatchFaceShell: () -> Unit,
+    onToggleArcIcons: () -> Unit,
     onCycleWatchFaceAodColor: () -> Unit,
     onToggleMute: () -> Unit,
     onSyncToPhone: () -> Unit,
@@ -1037,13 +1054,18 @@ private fun WearQuickMenu(
             }
         }
         item {
+            FilledTonalButton(onClick = onToggleArcIcons, modifier = Modifier.fillMaxWidth()) {
+                Text(if (wfArcIcons) "Arc Edge Icons: ON" else "Arc Edge Icons: OFF", fontSize = 11.sp)
+            }
+        }
+        item {
             FilledTonalButton(onClick = onCycleWatchFaceAodColor, modifier = Modifier.fillMaxWidth()) {
                 Text("AOD Pixels: $wfAodColorLabel", fontSize = 11.sp)
             }
         }
         item {
             FilledTonalButton(onClick = onToggleWatchFaceShell, modifier = Modifier.fillMaxWidth()) {
-                Text(if (wfFullScreen) "Watch Face: Full LCD" else "Watch Face: Shell", fontSize = 11.sp)
+                Text(if (wfFullScreen) "Watch Face: Fill LCD" else "Watch Face: Shell", fontSize = 11.sp)
             }
         }
         if (!liveMirror) {

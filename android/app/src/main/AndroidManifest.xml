@@ -70,18 +70,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="com.brickemupy.android.widget.ACTION_WIDGET_BUTTON" />
                 <action android:name="com.brickemupy.android.widget.ACTION_WIDGET_REFRESH" />
-                <action android:name="com.brickemupy.android.widget.ACTION_WIDGET_TOGGLE_MUTE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/brick_appwidget_info" />
         </receiver>
-
-        <!-- Real-Time Live Home Screen Widget Emulation + Audio Foreground Service -->
-        <service
-            android:name=".widget.BrickWidgetLiveService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
 
         <!-- Real-Time Phone -> Wear OS Remote Display & Control Mirror Service -->
         <service

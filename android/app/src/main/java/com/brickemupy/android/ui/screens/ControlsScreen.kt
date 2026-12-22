@@ -413,7 +413,7 @@ fun ControlsScreen(
 
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Allowing unrestricted background usage keeps real-time Home Screen Widgets and Phone-to-Watch Live Mirroring running smoothly without Android freezing the emulator.",
+                        text = "Allowing unrestricted background usage keeps Phone-to-Watch Live Mirroring running smoothly in the background without Android pausing the emulator.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant
                     )
@@ -443,7 +443,7 @@ fun ControlsScreen(
                         ) {
                             Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Restart Widgets")
+                            Text("Refresh Widgets")
                         }
                         OutlinedButton(
                             onClick = { BackgroundRestrictionHelper.openAppBatterySettings(context) },

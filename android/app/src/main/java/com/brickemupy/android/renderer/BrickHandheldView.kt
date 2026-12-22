@@ -70,6 +70,19 @@ class BrickHandheldView(context: Context) : View(context) {
             }
         }
 
+    /**
+     * When true (with fullScreenLcdMode on round Wear OS displays), curves top & bottom virtual-pet
+     * status icons around the circular display bezel so icons are never clipped while maximizing the
+     * central dot-matrix screen.
+     */
+    var circularArcIconsMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     var onButtonPressed: ((String) -> Unit)? = null
     var onButtonReleased: ((String) -> Unit)? = null
 
@@ -211,6 +224,26 @@ class BrickHandheldView(context: Context) : View(context) {
         super.onDraw(canvas)
         val s = scene ?: return
         if (width <= 0 || height <= 0) return
+
+        // Round Wear OS Full-Screen Circular Arc Icon mode (edge-to-edge LCD + curved bezel icons!)
+        if (fullScreenLcdMode && circularArcIconsMode && s.circularLayout != null) {
+            dstRect.set(0f, 0f, width.toFloat(), height.toFloat())
+            s.drawWatchFaceScene(
+                canvas = canvas,
+                drawBounds = dstRect,
+                vram = null,
+                style = lcdStyle,
+                fullScreenLcd = true,
+                isAmbient = false,
+                ambientPixelColor = Color.WHITE,
+                wrapIconsInArc = true,
+                fillCircularBackground = true,
+                topInsetFrac = 0.085f,
+                bottomInsetFrac = 0.145f,
+                useSegmentOpacities = true
+            )
+            return
+        }
 
         computeSceneMatrix(s)
 

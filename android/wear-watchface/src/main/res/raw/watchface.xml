@@ -4,6 +4,12 @@
     <Metadata key="PREVIEW_TIME" value="10:08:32" />
 
     <UserConfigurations>
+        <ListConfiguration id="displaySize" displayName="display_size_label" defaultValue="0">
+            <ListOption id="0" displayName="size_fill" />
+            <ListOption id="1" displayName="size_large" />
+            <ListOption id="2" displayName="size_classic" />
+        </ListConfiguration>
+
         <ColorConfiguration id="aodColor" displayName="aod_color_label" defaultValue="white">
             <ColorOption id="white" displayName="color_white" colors="#ffffffff" />
             <ColorOption id="cyan" displayName="color_cyan" colors="#ff7cf7ff" />
@@ -15,27 +21,15 @@
     </UserConfigurations>
 
     <Scene backgroundColor="#ff000000">
-        <!-- Top Digital Clock (Interactive: soft white pill; Ambient/AOD: inverted AMOLED accent on pure black) -->
-        <DigitalClock x="115" y="22" width="220" height="58">
-            <TimeText x="0" y="0" width="220" height="58" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
-                <Variant mode="AMBIENT" target="alpha" value="0" />
-                <Font family="SYNC_TO_DEVICE" size="42" weight="BOLD" color="#fff2fbf8" />
-            </TimeText>
-            <TimeText x="0" y="0" width="220" height="58" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="0">
-                <Variant mode="AMBIENT" target="alpha" value="255" />
-                <Font family="SYNC_TO_DEVICE" size="42" weight="NORMAL" color="[CONFIGURATION.aodColor.0]" />
-            </TimeText>
-        </DigitalClock>
-
-        <!-- Slot 1: Center Live Handheld LCD Display
-             Interactive mode: crisp full-color LCD from BrickLcdComplicationService (tap to open full app)
+        <!-- Slot 1: Full-Circle Live Handheld LCD Display (Fill Screen / Large / Classic)
+             Interactive mode: crisp full-color LCD with optional circular-arc bezel icons (tap to open full app)
              Always-On Display (AMBIENT): pure #000000 AMOLED black with inverted active pixels tinted to aodColor -->
         <ComplicationSlot
             slotId="1"
-            x="65"
-            y="88"
-            width="320"
-            height="248"
+            x="0"
+            y="0"
+            width="450"
+            height="450"
             supportedTypes="SMALL_IMAGE EMPTY"
             displayName="slot_lcd_name"
             isCustomizable="FALSE">
@@ -44,26 +38,111 @@
                 primaryProviderType="SMALL_IMAGE"
                 defaultSystemProvider="EMPTY"
                 defaultSystemProviderType="EMPTY" />
-            <BoundingRoundBox x="0" y="0" width="320" height="248" cornerRadius="20" />
+            <BoundingRoundBox x="0" y="0" width="450" height="450" cornerRadius="225" />
             <Complication type="SMALL_IMAGE">
-                <PartImage x="0" y="0" width="320" height="248" alpha="255">
-                    <Variant mode="AMBIENT" target="alpha" value="0" />
-                    <Image resource="[COMPLICATION.SMALL_IMAGE]" />
-                </PartImage>
-                <PartImage x="0" y="0" width="320" height="248" alpha="0" tintColor="[CONFIGURATION.aodColor.0]">
-                    <Variant mode="AMBIENT" target="alpha" value="255" />
-                    <Image resource="[COMPLICATION.SMALL_IMAGE_AMBIENT]" />
-                </PartImage>
+                <Group name="lcd_size_group" x="0" y="0" width="450" height="450">
+                    <ListConfiguration id="displaySize">
+                        <!-- 0: Fill Screen (Edge-to-Edge 450x450) -->
+                        <ListOption id="0">
+                            <PartImage x="0" y="0" width="450" height="450" alpha="255">
+                                <Variant mode="AMBIENT" target="alpha" value="0" />
+                                <Image resource="[COMPLICATION.SMALL_IMAGE]" />
+                            </PartImage>
+                            <PartImage x="0" y="0" width="450" height="450" alpha="0" tintColor="[CONFIGURATION.aodColor.0]">
+                                <Variant mode="AMBIENT" target="alpha" value="255" />
+                                <Image resource="[COMPLICATION.SMALL_IMAGE_AMBIENT]" />
+                            </PartImage>
+                        </ListOption>
+                        <!-- 1: Large (388x388) -->
+                        <ListOption id="1">
+                            <PartImage x="31" y="34" width="388" height="388" alpha="255">
+                                <Variant mode="AMBIENT" target="alpha" value="0" />
+                                <Image resource="[COMPLICATION.SMALL_IMAGE]" />
+                            </PartImage>
+                            <PartImage x="31" y="34" width="388" height="388" alpha="0" tintColor="[CONFIGURATION.aodColor.0]">
+                                <Variant mode="AMBIENT" target="alpha" value="255" />
+                                <Image resource="[COMPLICATION.SMALL_IMAGE_AMBIENT]" />
+                            </PartImage>
+                        </ListOption>
+                        <!-- 2: Classic (334x334) -->
+                        <ListOption id="2">
+                            <PartImage x="58" y="60" width="334" height="334" alpha="255">
+                                <Variant mode="AMBIENT" target="alpha" value="0" />
+                                <Image resource="[COMPLICATION.SMALL_IMAGE]" />
+                            </PartImage>
+                            <PartImage x="58" y="60" width="334" height="334" alpha="0" tintColor="[CONFIGURATION.aodColor.0]">
+                                <Variant mode="AMBIENT" target="alpha" value="255" />
+                                <Image resource="[COMPLICATION.SMALL_IMAGE_AMBIENT]" />
+                            </PartImage>
+                        </ListOption>
+                    </ListConfiguration>
+                </Group>
             </Complication>
         </ComplicationSlot>
 
-        <!-- Interactive Bottom Rim Buttons: A (Left), B (Center), C (Right) — hidden in AMOLED AOD -->
+        <!-- Top Digital Clock sized cleanly to match Fill Screen / Large / Classic display modes -->
+        <ListConfiguration id="displaySize">
+            <ListOption id="0">
+                <Group name="clock_fill_group" x="155" y="6" width="140" height="36">
+                    <PartDraw x="8" y="2" width="124" height="32" alpha="255">
+                        <Variant mode="AMBIENT" target="alpha" value="0" />
+                        <RoundRectangle x="0" y="0" width="124" height="32" cornerRadiusX="16" cornerRadiusY="16">
+                            <Fill color="#aa0d1412" />
+                        </RoundRectangle>
+                    </PartDraw>
+                    <DigitalClock x="0" y="0" width="140" height="36">
+                        <TimeText x="0" y="3" width="140" height="30" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
+                            <Variant mode="AMBIENT" target="alpha" value="0" />
+                            <Font family="SYNC_TO_DEVICE" size="24" weight="BOLD" color="#fff2fbf8" />
+                        </TimeText>
+                        <TimeText x="0" y="1" width="140" height="34" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="0">
+                            <Variant mode="AMBIENT" target="alpha" value="255" />
+                            <Font family="SYNC_TO_DEVICE" size="28" weight="NORMAL" color="[CONFIGURATION.aodColor.0]" />
+                        </TimeText>
+                    </DigitalClock>
+                </Group>
+            </ListOption>
+            <ListOption id="1">
+                <Group name="clock_large_group" x="135" y="8" width="180" height="44">
+                    <PartDraw x="16" y="3" width="148" height="36" alpha="255">
+                        <Variant mode="AMBIENT" target="alpha" value="0" />
+                        <RoundRectangle x="0" y="0" width="148" height="36" cornerRadiusX="18" cornerRadiusY="18">
+                            <Fill color="#990d1412" />
+                        </RoundRectangle>
+                    </PartDraw>
+                    <DigitalClock x="0" y="0" width="180" height="44">
+                        <TimeText x="0" y="3" width="180" height="38" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
+                            <Variant mode="AMBIENT" target="alpha" value="0" />
+                            <Font family="SYNC_TO_DEVICE" size="30" weight="BOLD" color="#fff2fbf8" />
+                        </TimeText>
+                        <TimeText x="0" y="2" width="180" height="40" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="0">
+                            <Variant mode="AMBIENT" target="alpha" value="255" />
+                            <Font family="SYNC_TO_DEVICE" size="32" weight="NORMAL" color="[CONFIGURATION.aodColor.0]" />
+                        </TimeText>
+                    </DigitalClock>
+                </Group>
+            </ListOption>
+            <ListOption id="2">
+                <DigitalClock x="115" y="14" width="220" height="52">
+                    <TimeText x="0" y="0" width="220" height="52" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
+                        <Variant mode="AMBIENT" target="alpha" value="0" />
+                        <Font family="SYNC_TO_DEVICE" size="38" weight="BOLD" color="#fff2fbf8" />
+                    </TimeText>
+                    <TimeText x="0" y="0" width="220" height="52" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="0">
+                        <Variant mode="AMBIENT" target="alpha" value="255" />
+                        <Font family="SYNC_TO_DEVICE" size="38" weight="NORMAL" color="[CONFIGURATION.aodColor.0]" />
+                    </TimeText>
+                </DigitalClock>
+            </ListOption>
+        </ListConfiguration>
+
+        <!-- Interactive Bottom Rim Buttons: A (Left), B (Center), C (Right) — tucked tight to bottom curve, hidden in AMOLED AOD -->
         <ComplicationSlot
             slotId="2"
-            x="84"
-            y="348"
-            width="84"
-            height="62"
+            x="92"
+            y="376"
+            width="78"
+            height="48"
             supportedTypes="SHORT_TEXT EMPTY"
             displayName="slot_btn_a_name"
             isCustomizable="FALSE">
@@ -73,16 +152,16 @@
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="EMPTY"
                 defaultSystemProviderType="EMPTY" />
-            <BoundingRoundBox x="0" y="0" width="84" height="62" cornerRadius="31" />
+            <BoundingRoundBox x="0" y="0" width="78" height="48" cornerRadius="24" />
             <Complication type="SHORT_TEXT">
-                <PartDraw x="0" y="0" width="84" height="62">
-                    <RoundRectangle x="2" y="2" width="80" height="58" cornerRadiusX="29" cornerRadiusY="29">
-                        <Fill color="#cc1f2c29" />
+                <PartDraw x="0" y="0" width="78" height="48">
+                    <RoundRectangle x="2" y="2" width="74" height="44" cornerRadiusX="22" cornerRadiusY="22">
+                        <Fill color="#bb141f1c" />
                     </RoundRectangle>
                 </PartDraw>
-                <PartText x="0" y="14" width="84" height="36">
+                <PartText x="0" y="10" width="78" height="28">
                     <Text align="CENTER">
-                        <Font family="SYNC_TO_DEVICE" size="26" weight="BOLD" color="#ff8ff7e4">
+                        <Font family="SYNC_TO_DEVICE" size="22" weight="BOLD" color="#ff8ff7e4">
                             <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
                         </Font>
                     </Text>
@@ -92,10 +171,10 @@
 
         <ComplicationSlot
             slotId="3"
-            x="183"
-            y="358"
-            width="84"
-            height="62"
+            x="186"
+            y="388"
+            width="78"
+            height="48"
             supportedTypes="SHORT_TEXT EMPTY"
             displayName="slot_btn_b_name"
             isCustomizable="FALSE">
@@ -105,16 +184,16 @@
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="EMPTY"
                 defaultSystemProviderType="EMPTY" />
-            <BoundingRoundBox x="0" y="0" width="84" height="62" cornerRadius="31" />
+            <BoundingRoundBox x="0" y="0" width="78" height="48" cornerRadius="24" />
             <Complication type="SHORT_TEXT">
-                <PartDraw x="0" y="0" width="84" height="62">
-                    <RoundRectangle x="2" y="2" width="80" height="58" cornerRadiusX="29" cornerRadiusY="29">
-                        <Fill color="#cc243832" />
+                <PartDraw x="0" y="0" width="78" height="48">
+                    <RoundRectangle x="2" y="2" width="74" height="44" cornerRadiusX="22" cornerRadiusY="22">
+                        <Fill color="#cc1a2d27" />
                     </RoundRectangle>
                 </PartDraw>
-                <PartText x="0" y="14" width="84" height="36">
+                <PartText x="0" y="10" width="78" height="28">
                     <Text align="CENTER">
-                        <Font family="SYNC_TO_DEVICE" size="26" weight="BOLD" color="#ff7cffb2">
+                        <Font family="SYNC_TO_DEVICE" size="22" weight="BOLD" color="#ff7cffb2">
                             <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
                         </Font>
                     </Text>
@@ -124,10 +203,10 @@
 
         <ComplicationSlot
             slotId="4"
-            x="282"
-            y="348"
-            width="84"
-            height="62"
+            x="280"
+            y="376"
+            width="78"
+            height="48"
             supportedTypes="SHORT_TEXT EMPTY"
             displayName="slot_btn_c_name"
             isCustomizable="FALSE">
@@ -137,16 +216,16 @@
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="EMPTY"
                 defaultSystemProviderType="EMPTY" />
-            <BoundingRoundBox x="0" y="0" width="84" height="62" cornerRadius="31" />
+            <BoundingRoundBox x="0" y="0" width="78" height="48" cornerRadius="24" />
             <Complication type="SHORT_TEXT">
-                <PartDraw x="0" y="0" width="84" height="62">
-                    <RoundRectangle x="2" y="2" width="80" height="58" cornerRadiusX="29" cornerRadiusY="29">
-                        <Fill color="#cc1f2c29" />
+                <PartDraw x="0" y="0" width="78" height="48">
+                    <RoundRectangle x="2" y="2" width="74" height="44" cornerRadiusX="22" cornerRadiusY="22">
+                        <Fill color="#bb141f1c" />
                     </RoundRectangle>
                 </PartDraw>
-                <PartText x="0" y="14" width="84" height="36">
+                <PartText x="0" y="10" width="78" height="28">
                     <Text align="CENTER">
-                        <Font family="SYNC_TO_DEVICE" size="26" weight="BOLD" color="#ff8ff7e4">
+                        <Font family="SYNC_TO_DEVICE" size="22" weight="BOLD" color="#ff8ff7e4">
                             <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
                         </Font>
                     </Text>

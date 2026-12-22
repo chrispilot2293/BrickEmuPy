@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="watch_face_name">BrickEmuPy Live</string>
+    <string name="display_size_label">Display Size</string>
+    <string name="size_fill">Fill Screen</string>
+    <string name="size_large">Large</string>
+    <string name="size_classic">Classic</string>
     <string name="aod_color_label">AOD Pixel Color</string>
     <string name="color_white">Pure White</string>
     <string name="color_cyan">Indiglo Cyan</string>

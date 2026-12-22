@@ -30,7 +30,6 @@ import com.brickemupy.android.wearsync.PhoneWearMirrorHub
 import com.brickemupy.android.wearsync.PhoneWearMirrorService
 import com.brickemupy.android.wearsync.PhoneWearSyncBus
 import com.brickemupy.android.wearsync.WearSyncManager
-import com.brickemupy.android.widget.BrickWidgetLiveService
 import com.brickemupy.android.widget.BrickWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -420,15 +419,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         val active = _uiState.value.activeGame
         val prefs = _uiState.value.prefs
 
-        // Promote background foreground service SYNCHRONOUSLY while MainActivity is still in its
-        // foreground lifecycle window so Android 14–16 never rejects startForegroundService() or
-        // moves the process into the Cached App Freezer!
+        // Promote PhoneWearMirrorService synchronously while MainActivity is foreground if a watch is live mirroring
         val mirrorNode = PhoneWearMirrorHub.activeMirrorNodes().firstOrNull()
         if (mirrorNode != null) {
-            BrickWidgetLiveService.setWearMirrorActive(appContext, true)
             PhoneWearMirrorService.startForWatch(appContext, mirrorNode)
-        } else if (BrickWidgetLiveService.hasAnyWidgets(appContext)) {
-            BrickWidgetLiveService.resumeAfterMainApp(appContext)
         }
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -441,10 +435,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
             }
 
-            // Reload freshly saved state into whichever single background service is active
-            if (mirrorNode == null && BrickWidgetLiveService.hasAnyWidgets(appContext)) {
-                BrickWidgetLiveService.resumeAfterMainApp(appContext)
-            }
+            BrickWidgetProvider.refreshAllWidgets(appContext)
 
             if (prefs.autoSyncWearOs && active != null && active.isPlayable) {
                 val watches = wearSyncManager.queryPairedWatches()

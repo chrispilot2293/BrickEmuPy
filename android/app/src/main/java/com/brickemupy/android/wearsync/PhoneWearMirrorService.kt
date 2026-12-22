@@ -19,7 +19,6 @@ import com.brickemupy.android.data.GameRepository
 import com.brickemupy.android.data.SettingsStore
 import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.emulation.EmulatorCallbacks
-import com.brickemupy.android.widget.BrickWidgetLiveService
 import com.brickemupy.android.widget.BrickWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -137,8 +136,6 @@ class PhoneWearMirrorService : Service() {
                     persistAndStop()
                     return START_NOT_STICKY
                 }
-                // Yield BrickWidgetLiveService's local Python threads so there is ZERO GIL contention!
-                BrickWidgetLiveService.setWearMirrorActive(applicationContext, true)
                 scope.launch {
                     ensureRunningAndSyncBundle(nodeId)
                 }
@@ -220,7 +217,7 @@ class PhoneWearMirrorService : Service() {
         runCatching { bridge.stopSession() }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         activeGameId = null
-        BrickWidgetLiveService.setWearMirrorActive(applicationContext, false)
+        BrickWidgetProvider.refreshAllWidgets(applicationContext)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -231,7 +228,7 @@ class PhoneWearMirrorService : Service() {
         runCatching { bridge.stopSession() }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
-        BrickWidgetLiveService.setWearMirrorActive(applicationContext, false)
+        BrickWidgetProvider.refreshAllWidgets(applicationContext)
         scope.cancel()
         super.onDestroy()
     }

@@ -71,6 +71,21 @@ class WearSyncedStore(private val context: Context) {
         set(value) = prefs.edit().putBoolean("wf_full_screen_lcd", value).apply()
 
     /**
+     * Curves top & bottom virtual-pet status icons around the circular watch display edges
+     * so icons never get clipped when the display fills the round screen.
+     */
+    var watchFaceArcIcons: Boolean
+        get() = prefs.getBoolean("wf_arc_icons", true)
+        set(value) = prefs.edit().putBoolean("wf_arc_icons", value).apply()
+
+    /**
+     * Fills the entire circular watch face background with the LCD reflector in interactive mode.
+     */
+    var watchFaceFillCircle: Boolean
+        get() = prefs.getBoolean("wf_fill_circle", true)
+        set(value) = prefs.edit().putBoolean("wf_fill_circle", value).apply()
+
+    /**
      * Inverted AMOLED Always-On Display active pixel color mode:
      * "white" | "selected" | "cyan" | "mint" | "amber" | "pink"
      */

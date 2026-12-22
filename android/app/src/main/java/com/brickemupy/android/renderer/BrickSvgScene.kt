@@ -11,8 +11,12 @@ import com.caverock.androidsvg.SVG
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Single geometric primitive inside an LCD segment (filled path, stroked path, rect, circle, etc.).
@@ -33,7 +37,19 @@ class LcdSegment(
     val ramByte: Int,
     val ramBit: Int,
     val primitives: List<SegmentPrimitive>,
+    val bounds: RectF = RectF(),
     var currentOpacity: Float = 0f
+)
+
+/**
+ * Partitioned virtual-pet LCD geometry separating the central dot-matrix grid from top/bottom
+ * status icons so circular watches (e.g. Pixel Watch) can wrap icons along the curved bezel edges.
+ */
+data class CircularLcdLayout(
+    val matrixSegments: List<LcdSegment>,
+    val matrixBounds: RectF,
+    val topIcons: List<LcdSegment>,
+    val bottomIcons: List<LcdSegment>
 )
 
 /**
@@ -58,13 +74,16 @@ class BrickSvgScene(
     val buttonBounds: List<FaceplateButtonBounds>,
     val hasReflectorElement: Boolean,
     val lcdDisplayBounds: RectF,
-    val authenticReflectorColor: Int
+    val authenticReflectorColor: Int,
+    val circularLayout: CircularLcdLayout? = null
 ) {
     private var cachedBodyBitmap: Bitmap? = null
     private var cachedReflectorKey: String? = null
     private var cachedOverlayBitmap: Bitmap? = null
     private var cachedGhostBitmap: Bitmap? = null
     private var cachedGhostKey: String? = null
+    private var cachedMatrixGhostBitmap: Bitmap? = null
+    private var cachedMatrixGhostKey: String? = null
     private val cachedOutputBitmaps = mutableMapOf<String, Bitmap>()
 
     fun getGhostBitmap(targetLcdWidth: Int, ghostColor: Int, ghostAlpha: Int): Bitmap? {
@@ -108,6 +127,49 @@ class BrickSvgScene(
         cachedGhostBitmap?.recycle()
         cachedGhostBitmap = bmp
         cachedGhostKey = key
+        return bmp
+    }
+
+    fun getMatrixGhostBitmap(targetWidth: Int, ghostColor: Int, ghostAlpha: Int): Bitmap? {
+        val layout = circularLayout ?: return null
+        val mat = layout.matrixBounds
+        val matW = mat.width()
+        val matH = mat.height()
+        if (ghostAlpha <= 0 || matW <= 0f || matH <= 0f) return null
+        val safeW = targetWidth.coerceIn(240, 720)
+        val key = "${safeW}_${ghostColor}_${ghostAlpha}"
+        cachedMatrixGhostBitmap?.let {
+            if (cachedMatrixGhostKey == key && !it.isRecycled) return it
+        }
+        val aspect = matH / matW
+        val safeH = (safeW * aspect).toInt().coerceIn(120, 720)
+        val bmp = runCatching { Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888) }.getOrNull()
+            ?: return null
+        val c = Canvas(bmp)
+        c.scale(safeW.toFloat() / matW, safeH.toFloat() / matH)
+        c.translate(-mat.left, -mat.top)
+        val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.FILL
+            this.color = (ghostColor and 0x00FFFFFF) or (ghostAlpha shl 24)
+        }
+        val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            this.color = (ghostColor and 0x00FFFFFF) or (ghostAlpha shl 24)
+        }
+        for (seg in layout.matrixSegments) {
+            for (prim in seg.primitives) {
+                if (prim.hasFill) c.drawPath(prim.path, fillP)
+                if (prim.hasStroke) {
+                    strokeP.strokeWidth = prim.strokeWidth
+                    strokeP.strokeCap = prim.strokeCap
+                    strokeP.strokeJoin = prim.strokeJoin
+                    c.drawPath(prim.path, strokeP)
+                }
+            }
+        }
+        cachedMatrixGhostBitmap?.recycle()
+        cachedMatrixGhostBitmap = bmp
+        cachedMatrixGhostKey = key
         return bmp
     }
 
@@ -309,10 +371,12 @@ class BrickSvgScene(
     }
 
     /**
-     * Direct zero-allocation Canvas renderer for the Wear OS Watch Face:
-     * - Interactive mode: renders full-width LCD or full Device Shell with cached ghost layer & live segments.
+     * Direct Canvas renderer for the Wear OS Watch Face & Circular Wear OS Full-Screen Mode:
+     * - Interactive mode: renders edge-to-edge circular Fill Screen (with optional Circular Arc
+     *   Icon Wrapping so top/bottom virtual-pet status icons curve along the round watch bezel
+     *   without ever getting clipped!), straight Full-Screen LCD, or full Device Shell.
      * - Always-On Display (AOD) mode: renders pure AMOLED #000000 black with ZERO ghost glow and
-     *   inverts active LCD pixels to pure white or the user's selected accent color (+ burn-in pixel shift).
+     *   inverts active LCD pixels + arc icons to pure white or selected color (+ burn-in shift).
      */
     fun drawWatchFaceScene(
         canvas: Canvas,
@@ -323,45 +387,75 @@ class BrickSvgScene(
         isAmbient: Boolean,
         ambientPixelColor: Int,
         burnInShiftX: Float = 0f,
-        burnInShiftY: Float = 0f
+        burnInShiftY: Float = 0f,
+        wrapIconsInArc: Boolean = false,
+        fillCircularBackground: Boolean = false,
+        topInsetFrac: Float = 0.08f,
+        bottomInsetFrac: Float = 0.08f,
+        useSegmentOpacities: Boolean = false
     ) {
         val w = drawBounds.width()
         val h = drawBounds.height()
         if (w <= 4f || h <= 4f) return
 
+        // Use Circular Arc Icon layout whenever enabled and this handheld has separable dot-matrix + top/bottom icons
+        val arcLayout = circularLayout
+        if (fullScreenLcd && wrapIconsInArc && arcLayout != null) {
+            drawCircularArcScene(
+                canvas = canvas,
+                drawBounds = drawBounds,
+                layout = arcLayout,
+                vram = vram,
+                style = style,
+                isAmbient = isAmbient,
+                ambientPixelColor = ambientPixelColor,
+                burnInShiftX = burnInShiftX,
+                burnInShiftY = burnInShiftY,
+                fillCircularBackground = fillCircularBackground,
+                topInsetFrac = topInsetFrac,
+                bottomInsetFrac = bottomInsetFrac,
+                useSegmentOpacities = useSegmentOpacities
+            )
+            return
+        }
+
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.FILL }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE }
         val ramSize = vram?.size ?: 0
+        val diameter = min(w, h)
+        val cx = drawBounds.centerX()
+        val cy = drawBounds.centerY()
+        val radius = diameter * 0.5f
+
+        val topInsetPx = h * topInsetFrac.coerceIn(0f, 0.35f)
+        val bottomInsetPx = h * bottomInsetFrac.coerceIn(0f, 0.35f)
+        val innerTop = drawBounds.top + topInsetPx
+        val innerBottom = drawBounds.bottom - bottomInsetPx
+        val innerH = (innerBottom - innerTop).coerceAtLeast(16f)
+        val innerW = if (fillCircularBackground) diameter * 0.88f else w
 
         canvas.save()
         if (isAmbient) {
-            // Pure AMOLED black inverted AOD: fit LCD tightly with subtle burn-in pixel shift
             val src = lcdDisplayBounds
-            val scale = min(w / src.width().coerceAtLeast(1f), h / src.height().coerceAtLeast(1f))
+            val scale = min(innerW / src.width().coerceAtLeast(1f), innerH / src.height().coerceAtLeast(1f))
             val drawW = src.width() * scale
             val drawH = src.height() * scale
-            val left = drawBounds.left + (w - drawW) * 0.5f + burnInShiftX
-            val top = drawBounds.top + (h - drawH) * 0.5f + burnInShiftY
+            val left = cx - drawW * 0.5f + burnInShiftX
+            val top = innerTop + (innerH - drawH) * 0.5f + burnInShiftY
 
             canvas.translate(left - src.left * scale, top - src.top * scale)
             canvas.scale(scale, scale)
 
-            if (ramSize > 0) {
-                // Inverted active pixels: bright white or selected accent color on AMOLED #000000
+            if (ramSize > 0 || useSegmentOpacities) {
                 val aodColor = (0xFF shl 24) or (ambientPixelColor and 0x00FFFFFF)
                 fillPaint.color = aodColor
                 strokePaint.color = aodColor
                 for (seg in segments) {
-                    if (seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)) {
-                        for (prim in seg.primitives) {
-                            if (prim.hasFill) canvas.drawPath(prim.path, fillPaint)
-                            if (prim.hasStroke) {
-                                strokePaint.strokeWidth = prim.strokeWidth
-                                strokePaint.strokeCap = prim.strokeCap
-                                strokePaint.strokeJoin = prim.strokeJoin
-                                canvas.drawPath(prim.path, strokePaint)
-                            }
-                        }
+                    val active = if (useSegmentOpacities) seg.currentOpacity > 0.15f else (
+                        seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)
+                        )
+                    if (active) {
+                        drawSegmentFast(canvas, seg, fillPaint, strokePaint)
                     }
                 }
             }
@@ -377,32 +471,42 @@ class BrickSvgScene(
 
         if (fullScreenLcd) {
             val src = lcdDisplayBounds
-            val scale = min(w / src.width().coerceAtLeast(1f), h / src.height().coerceAtLeast(1f))
+            val scale = min(innerW / src.width().coerceAtLeast(1f), innerH / src.height().coerceAtLeast(1f))
             val drawW = src.width() * scale
             val drawH = src.height() * scale
-            val left = drawBounds.left + (w - drawW) * 0.5f
-            val top = drawBounds.top + (h - drawH) * 0.5f
+            val left = cx - drawW * 0.5f
+            val top = innerTop + (innerH - drawH) * 0.5f
 
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.FILL
                 this.color = reflectorColor
             }
-            val bgRect = RectF(left - 6f, top - 6f, left + drawW + 6f, top + drawH + 6f)
-            val radius = min(drawW, drawH) * 0.08f
-            canvas.drawRoundRect(bgRect, radius, radius, bgPaint)
+            if (fillCircularBackground) {
+                canvas.drawCircle(cx, cy, radius, bgPaint)
+                val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.style = Paint.Style.STROKE
+                    this.strokeWidth = diameter * 0.012f
+                    this.color = 0x33000000
+                }
+                canvas.drawCircle(cx, cy, radius - rimPaint.strokeWidth * 0.5f, rimPaint)
+            } else {
+                val bgRect = RectF(left - 6f, top - 6f, left + drawW + 6f, top + drawH + 6f)
+                val corner = min(drawW, drawH) * 0.08f
+                canvas.drawRoundRect(bgRect, corner, corner, bgPaint)
+            }
 
             canvas.translate(left - src.left * scale, top - src.top * scale)
             canvas.scale(scale, scale)
         } else {
-            val scale = min(w / viewBoxWidth.coerceAtLeast(1f), h / viewBoxHeight.coerceAtLeast(1f))
+            val scale = min(innerW / viewBoxWidth.coerceAtLeast(1f), innerH / viewBoxHeight.coerceAtLeast(1f))
             val drawW = viewBoxWidth * scale
             val drawH = viewBoxHeight * scale
-            val left = drawBounds.left + (w - drawW) * 0.5f
-            val top = drawBounds.top + (h - drawH) * 0.5f
+            val left = cx - drawW * 0.5f
+            val top = innerTop + (innerH - drawH) * 0.5f
             canvas.translate(left, top)
             canvas.scale(scale, scale)
 
-            val bodyBmp = getBodyBitmap(w.toInt().coerceIn(280, 480), style.useCustomReflector, reflectorColor)
+            val bodyBmp = getBodyBitmap(diameter.toInt().coerceIn(280, 480), style.useCustomReflector, reflectorColor)
             if (bodyBmp != null && !bodyBmp.isRecycled) {
                 canvas.drawBitmap(bodyBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
             }
@@ -410,39 +514,300 @@ class BrickSvgScene(
 
         val ghostAlpha = (style.ghostOpacity * 255f).toInt().coerceIn(0, 120)
         if (ghostAlpha > 0) {
-            val ghostBmp = getGhostBitmap(w.toInt().coerceIn(280, 480), ghostColor, ghostAlpha)
+            val ghostBmp = getGhostBitmap(diameter.toInt().coerceIn(280, 480), ghostColor, ghostAlpha)
             if (ghostBmp != null && !ghostBmp.isRecycled) {
                 canvas.drawBitmap(ghostBmp, null, lcdDisplayBounds, bmpPaint)
             }
         }
 
-        if (ramSize > 0) {
-            val activeAlpha = (style.pixelContrast.coerceIn(0.4f, 1.0f) * 255f).toInt().coerceIn(0, 255)
-            val colorInt = (activeColor and 0x00FFFFFF) or (activeAlpha shl 24)
-            fillPaint.color = colorInt
-            strokePaint.color = colorInt
-            for (seg in segments) {
-                if (seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)) {
-                    for (prim in seg.primitives) {
-                        if (prim.hasFill) canvas.drawPath(prim.path, fillPaint)
-                        if (prim.hasStroke) {
-                            strokePaint.strokeWidth = prim.strokeWidth
-                            strokePaint.strokeCap = prim.strokeCap
-                            strokePaint.strokeJoin = prim.strokeJoin
-                            canvas.drawPath(prim.path, strokePaint)
-                        }
+        if (ramSize > 0 || useSegmentOpacities) {
+            val contrast = style.pixelContrast.coerceIn(0.4f, 1.0f)
+            if (useSegmentOpacities) {
+                for (seg in segments) {
+                    val o = seg.currentOpacity
+                    if (o <= 0.004f) continue
+                    val smooth = o * o * (3f - 2f * o)
+                    val alpha = (smooth * contrast * 255f).toInt().coerceIn(0, 255)
+                    if (alpha > 0) {
+                        val c = (activeColor and 0x00FFFFFF) or (alpha shl 24)
+                        fillPaint.color = c
+                        strokePaint.color = c
+                        drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                    }
+                }
+            } else {
+                val activeAlpha = (contrast * 255f).toInt().coerceIn(0, 255)
+                val colorInt = (activeColor and 0x00FFFFFF) or (activeAlpha shl 24)
+                fillPaint.color = colorInt
+                strokePaint.color = colorInt
+                for (seg in segments) {
+                    if (seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)) {
+                        drawSegmentFast(canvas, seg, fillPaint, strokePaint)
                     }
                 }
             }
         }
 
         if (!fullScreenLcd) {
-            val overlayBmp = getOverlayBitmap(w.toInt().coerceIn(280, 480))
+            val overlayBmp = getOverlayBitmap(diameter.toInt().coerceIn(280, 480))
             if (overlayBmp != null && !overlayBmp.isRecycled) {
                 canvas.drawBitmap(overlayBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
             }
         }
         canvas.restore()
+    }
+
+    /**
+     * Circular-Arc Watch Face & Round Watch LCD renderer:
+     * Fills the round display with the LCD reflector, maximizes the central dot-matrix grid,
+     * and curves the top & bottom status icons smoothly along the upper & lower circular edges
+     * so NO icons are ever clipped by the round bezel!
+     */
+    private fun drawCircularArcScene(
+        canvas: Canvas,
+        drawBounds: RectF,
+        layout: CircularLcdLayout,
+        vram: ByteArray?,
+        style: com.brickemupy.android.model.LcdStyleConfig,
+        isAmbient: Boolean,
+        ambientPixelColor: Int,
+        burnInShiftX: Float,
+        burnInShiftY: Float,
+        fillCircularBackground: Boolean,
+        topInsetFrac: Float,
+        bottomInsetFrac: Float,
+        useSegmentOpacities: Boolean
+    ) {
+        val w = drawBounds.width()
+        val h = drawBounds.height()
+        val diameter = min(w, h)
+        val radius = diameter * 0.5f
+        val cx = drawBounds.centerX() + if (isAmbient) burnInShiftX else 0f
+        val cy = drawBounds.centerY() + if (isAmbient) burnInShiftY else 0f
+
+        val activeColor = style.activePixelColor.toInt()
+        val reflectorColor = if (style.useCustomReflector) style.reflectorColor.toInt() else authenticReflectorColor
+        val ghostColor = if (style.useCustomGhostColor) style.ghostPixelColor.toInt() else activeColor
+        val ghostAlpha = if (isAmbient) 0 else (style.ghostOpacity * 255f).toInt().coerceIn(0, 120)
+        val contrast = style.pixelContrast.coerceIn(0.4f, 1.0f)
+        val ramSize = vram?.size ?: 0
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE }
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        // 1. Edge-to-edge circular LCD reflector (skipped in pure-black AMOLED AOD)
+        if (!isAmbient && fillCircularBackground) {
+            fillPaint.color = reflectorColor
+            canvas.drawCircle(cx, cy, radius, fillPaint)
+            strokePaint.color = 0x2B000000
+            strokePaint.strokeWidth = diameter * 0.012f
+            canvas.drawCircle(cx, cy, radius - strokePaint.strokeWidth * 0.5f, strokePaint)
+        }
+
+        // 2. Compute smooth circular arc placements for top & bottom status icons
+        val iconTargetSize = (diameter * 0.068f).coerceIn(14f, 36f)
+        val topInsetPx = diameter * topInsetFrac.coerceIn(0.03f, 0.22f)
+        val bottomInsetPx = diameter * bottomInsetFrac.coerceIn(0.03f, 0.22f)
+        val yTopMin = (drawBounds.centerY() - radius) + topInsetPx + iconTargetSize * 0.58f
+        val yBotMax = (drawBounds.centerY() + radius) - bottomInsetPx - iconTargetSize * 0.58f
+
+        val arcRx = radius * 0.80f
+        val topRy = (cy - yTopMin).coerceIn(radius * 0.42f, arcRx)
+        val botRy = (yBotMax - cy).coerceIn(radius * 0.42f, arcRx)
+
+        val placedIconRects = ArrayList<RectF>(layout.topIcons.size + layout.bottomIcons.size)
+
+        fun computeArcPositions(icons: List<LcdSegment>, startDeg: Float, endDeg: Float, ry: Float): List<Triple<LcdSegment, Float, Float>> {
+            val n = icons.size
+            if (n == 0) return emptyList()
+            val out = ArrayList<Triple<LcdSegment, Float, Float>>(n)
+            for (i in 0 until n) {
+                val frac = if (n == 1) 0.5f else i.toFloat() / (n - 1).toFloat()
+                val deg = startDeg + (endDeg - startDeg) * frac
+                val rad = deg * (PI / 180.0)
+                val ix = cx + arcRx * cos(rad).toFloat()
+                val iy = cy + ry * sin(rad).toFloat()
+                out.add(Triple(icons[i], ix, iy))
+                val half = iconTargetSize * 0.56f
+                placedIconRects.add(RectF(ix - half, iy - half, ix + half, iy + half))
+            }
+            return out
+        }
+
+        // Top arc: left (-142 deg) -> top center (-90 deg) -> right (-38 deg)
+        val topPlacements = computeArcPositions(layout.topIcons, -142f, -38f, topRy)
+        // Bottom arc: left (+142 deg) -> bottom center (+90 deg) -> right (+38 deg)
+        val botPlacements = computeArcPositions(layout.bottomIcons, 142f, 38f, botRy)
+
+        // 3. Compute largest collision-free center rectangle for the dot-matrix grid
+        val mat = layout.matrixBounds
+        val matW = mat.width().coerceAtLeast(1f)
+        val matH = mat.height().coerceAtLeast(1f)
+        val matAspect = matW / matH
+
+        val safeTopY = (if (layout.topIcons.isNotEmpty()) (cy - topRy) + iconTargetSize * 0.72f else yTopMin)
+        val safeBotY = (if (layout.bottomIcons.isNotEmpty()) (cy + botRy) - iconTargetSize * 0.72f else yBotMax)
+        val matCy = (safeTopY + safeBotY) * 0.5f
+        val maxMatH = (safeBotY - safeTopY).coerceAtLeast(diameter * 0.25f)
+        val maxMatW = diameter * 0.88f
+
+        var drawW = min(maxMatW, maxMatH * matAspect)
+        var drawH = drawW / matAspect
+
+        // Ensure all 4 corners stay safely inside the circular bezel (91% radius) and clear of every arc icon
+        val cornerLimitR = radius * 0.90f
+        val dyOffset = kotlin.math.abs(matCy - cy)
+        val maxCornerDist = sqrt((drawW * 0.5f) * (drawW * 0.5f) + (dyOffset + drawH * 0.5f) * (dyOffset + drawH * 0.5f))
+        if (maxCornerDist > cornerLimitR && maxCornerDist > 1f) {
+            val shrink = cornerLimitR / maxCornerDist
+            drawW *= shrink
+            drawH *= shrink
+        }
+
+        // Iteratively check clearance against every placed arc icon so there is always a crisp gap
+        val gap = diameter * 0.015f
+        val matRect = RectF()
+        for (attempt in 0 until 8) {
+            matRect.set(
+                cx - drawW * 0.5f,
+                matCy - drawH * 0.5f,
+                cx + drawW * 0.5f,
+                matCy + drawH * 0.5f
+            )
+            var collides = false
+            for (ir in placedIconRects) {
+                if (matRect.left - gap < ir.right && matRect.right + gap > ir.left &&
+                    matRect.top - gap < ir.bottom && matRect.bottom + gap > ir.top
+                ) {
+                    collides = true
+                    break
+                }
+            }
+            if (!collides) break
+            drawW *= 0.93f
+            drawH *= 0.93f
+        }
+        matRect.set(
+            cx - drawW * 0.5f,
+            matCy - drawH * 0.5f,
+            cx + drawW * 0.5f,
+            matCy + drawH * 0.5f
+        )
+
+        // Subtle rounded inner frame when circular background is disabled (e.g. inset watch app)
+        if (!isAmbient && !fillCircularBackground) {
+            fillPaint.color = reflectorColor
+            canvas.drawCircle(cx, cy, radius, fillPaint)
+        }
+
+        // 4. Draw central Dot-Matrix Grid (ghost + active pixels)
+        val matScale = drawW / matW
+        canvas.save()
+        canvas.translate(matRect.left - mat.left * matScale, matRect.top - mat.top * matScale)
+        canvas.scale(matScale, matScale)
+
+        if (!isAmbient && ghostAlpha > 0) {
+            val ghostBmp = getMatrixGhostBitmap(diameter.toInt().coerceIn(280, 480), ghostColor, ghostAlpha)
+            if (ghostBmp != null && !ghostBmp.isRecycled) {
+                canvas.drawBitmap(ghostBmp, null, mat, bmpPaint)
+            }
+        }
+
+        if (ramSize > 0 || useSegmentOpacities) {
+            val baseColor = if (isAmbient) ambientPixelColor else activeColor
+            if (useSegmentOpacities && !isAmbient) {
+                for (seg in layout.matrixSegments) {
+                    val o = seg.currentOpacity
+                    if (o <= 0.004f) continue
+                    val smooth = o * o * (3f - 2f * o)
+                    val alpha = (smooth * contrast * 255f).toInt().coerceIn(0, 255)
+                    if (alpha > 0) {
+                        val c = (baseColor and 0x00FFFFFF) or (alpha shl 24)
+                        fillPaint.color = c
+                        strokePaint.color = c
+                        drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                    }
+                }
+            } else {
+                val activeAlpha = if (isAmbient) 255 else (contrast * 255f).toInt().coerceIn(0, 255)
+                val colorInt = (baseColor and 0x00FFFFFF) or (activeAlpha shl 24)
+                fillPaint.color = colorInt
+                strokePaint.color = colorInt
+                for (seg in layout.matrixSegments) {
+                    val active = if (useSegmentOpacities) seg.currentOpacity > 0.15f else (
+                        seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)
+                        )
+                    if (active) {
+                        drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                    }
+                }
+            }
+        }
+        canvas.restore()
+
+        // 5. Draw Top & Bottom Status Icons curved along the circular watch edges (ghost + active!)
+        fun drawArcIcons(placements: List<Triple<LcdSegment, Float, Float>>) {
+            for ((seg, ix, iy) in placements) {
+                val b = seg.bounds
+                val bw = b.width().coerceAtLeast(1f)
+                val bh = b.height().coerceAtLeast(1f)
+                val scale = min(iconTargetSize / bw, iconTargetSize / bh)
+
+                canvas.save()
+                canvas.translate(ix, iy)
+                canvas.scale(scale, scale)
+                canvas.translate(-b.centerX(), -b.centerY())
+
+                if (!isAmbient && ghostAlpha > 0) {
+                    val gc = (ghostColor and 0x00FFFFFF) or (ghostAlpha shl 24)
+                    fillPaint.color = gc
+                    strokePaint.color = gc
+                    drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                }
+
+                val activeAlpha = if (useSegmentOpacities) {
+                    val o = seg.currentOpacity
+                    if (isAmbient) {
+                        if (o > 0.15f) 255 else 0
+                    } else {
+                        val smooth = o * o * (3f - 2f * o)
+                        (smooth * contrast * 255f).toInt().coerceIn(0, 255)
+                    }
+                } else {
+                    val isOn = seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)
+                    if (isOn) {
+                        if (isAmbient) 255 else (contrast * 255f).toInt().coerceIn(0, 255)
+                    } else {
+                        0
+                    }
+                }
+
+                if (activeAlpha > 0) {
+                    val baseColor = if (isAmbient) ambientPixelColor else activeColor
+                    val c = (baseColor and 0x00FFFFFF) or (activeAlpha shl 24)
+                    fillPaint.color = c
+                    strokePaint.color = c
+                    drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                }
+                canvas.restore()
+            }
+        }
+
+        drawArcIcons(topPlacements)
+        drawArcIcons(botPlacements)
+    }
+
+    private fun drawSegmentFast(canvas: Canvas, seg: LcdSegment, fillPaint: Paint, strokePaint: Paint) {
+        for (prim in seg.primitives) {
+            if (prim.hasFill) canvas.drawPath(prim.path, fillPaint)
+            if (prim.hasStroke) {
+                strokePaint.strokeWidth = prim.strokeWidth
+                strokePaint.strokeCap = prim.strokeCap
+                strokePaint.strokeJoin = prim.strokeJoin
+                canvas.drawPath(prim.path, strokePaint)
+            }
+        }
     }
 
     fun recycle() {
@@ -452,6 +817,8 @@ class BrickSvgScene(
         cachedOverlayBitmap = null
         cachedGhostBitmap?.recycle()
         cachedGhostBitmap = null
+        cachedMatrixGhostBitmap?.recycle()
+        cachedMatrixGhostBitmap = null
         cachedOutputBitmaps.values.forEach { it.recycle() }
         cachedOutputBitmaps.clear()
     }
@@ -804,11 +1171,20 @@ class BrickSvgScene(
 
                         if (depth == activeSegmentDepth) {
                             if (activeSegmentPrimitives.isNotEmpty()) {
+                                val segBounds = RectF()
+                                val tmp = RectF()
+                                for (prim in activeSegmentPrimitives) {
+                                    prim.path.computeBounds(tmp, true)
+                                    if (!tmp.isEmpty) {
+                                        if (segBounds.isEmpty) segBounds.set(tmp) else segBounds.union(tmp)
+                                    }
+                                }
                                 segments.add(
                                     LcdSegment(
                                         ramByte = activeSegmentByte,
                                         ramBit = activeSegmentBit,
-                                        primitives = activeSegmentPrimitives
+                                        primitives = activeSegmentPrimitives,
+                                        bounds = segBounds
                                     )
                                 )
                             }
@@ -875,6 +1251,8 @@ class BrickSvgScene(
                 else -> RectF(0f, 0f, viewBoxW, viewBoxH)
             }
 
+            val circularLayout = detectCircularLcdLayout(segments)
+
             return BrickSvgScene(
                 viewBoxWidth = viewBoxW,
                 viewBoxHeight = viewBoxH,
@@ -886,7 +1264,70 @@ class BrickSvgScene(
                 buttonBounds = btnBoundsList,
                 hasReflectorElement = hasReflector,
                 lcdDisplayBounds = lcdBounds,
-                authenticReflectorColor = authenticReflectorColor
+                authenticReflectorColor = authenticReflectorColor,
+                circularLayout = circularLayout
+            )
+        }
+
+        /**
+         * Automatically detects virtual-pet dot-matrix grids (e.g. 32x16 vintage Tamagotchi/Digimon
+         * or 32x30 SPLB32 Uratama/V3) with top & bottom status icon rows so round watches can wrap
+         * those icons around the circular display edges without clipping.
+         */
+        internal fun detectCircularLcdLayout(segments: List<LcdSegment>): CircularLcdLayout? {
+            if (segments.size < 130) return null
+            val valid = segments.filter { !it.bounds.isEmpty && it.bounds.width() > 0.01f && it.bounds.height() > 0.01f }
+            if (valid.size < 130) return null
+
+            val widths = valid.map { it.bounds.width() }.sorted()
+            val heights = valid.map { it.bounds.height() }.sorted()
+            val medW = widths[widths.size / 2]
+            val medH = heights[heights.size / 2]
+            if (medW <= 0.01f || medH <= 0.01f) return null
+
+            val small = ArrayList<LcdSegment>(valid.size)
+            val large = ArrayList<LcdSegment>(16)
+            for (seg in valid) {
+                val w = seg.bounds.width()
+                val h = seg.bounds.height()
+                if (w > medW * 1.85f || h > medH * 1.85f) {
+                    large.add(seg)
+                } else {
+                    small.add(seg)
+                }
+            }
+            if (small.size < 128 || large.size !in 2..20) return null
+
+            val matrixBounds = RectF()
+            for (seg in small) {
+                if (matrixBounds.isEmpty) matrixBounds.set(seg.bounds) else matrixBounds.union(seg.bounds)
+            }
+            if (matrixBounds.isEmpty) return null
+
+            val topIcons = ArrayList<LcdSegment>(8)
+            val bottomIcons = ArrayList<LcdSegment>(8)
+            val extraMatrix = ArrayList<LcdSegment>()
+            for (seg in large) {
+                val cy = seg.bounds.centerY()
+                when {
+                    cy < matrixBounds.top -> topIcons.add(seg)
+                    cy > matrixBounds.bottom -> bottomIcons.add(seg)
+                    else -> {
+                        extraMatrix.add(seg)
+                        matrixBounds.union(seg.bounds)
+                    }
+                }
+            }
+            if (topIcons.isEmpty() && bottomIcons.isEmpty()) return null
+
+            topIcons.sortBy { it.bounds.centerX() }
+            bottomIcons.sortBy { it.bounds.centerX() }
+            val matrixSegs = if (extraMatrix.isEmpty()) small else small + extraMatrix
+            return CircularLcdLayout(
+                matrixSegments = matrixSegs,
+                matrixBounds = matrixBounds,
+                topIcons = topIcons,
+                bottomIcons = bottomIcons
             )
         }
 

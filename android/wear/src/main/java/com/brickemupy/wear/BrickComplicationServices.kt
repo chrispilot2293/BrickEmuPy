@@ -77,16 +77,17 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
         val active = games.firstOrNull { it.id == store.activeGameId } ?: games.firstOrNull()
         val prepared = active?.let { runCatching { store.prepareGame(it) }.getOrNull() }
 
-        val w = 320
-        val h = 248
-        val interactiveBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val ambientBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val size = 450
+        val interactiveBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val ambientBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
 
         if (prepared != null) {
             try {
                 val vram = store.loadLastVram(prepared.item.id)
                 val fullScreen = store.watchFaceFullScreenLcd
-                val bounds = RectF(6f, 6f, w - 6f, h - 6f)
+                val arcIcons = store.watchFaceArcIcons
+                val fillCircle = store.watchFaceFillCircle
+                val bounds = RectF(0f, 0f, size.toFloat(), size.toFloat())
 
                 val ic = Canvas(interactiveBmp)
                 ic.drawColor(Color.TRANSPARENT)
@@ -97,11 +98,16 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
                     style = store.lcdStyle,
                     fullScreenLcd = fullScreen,
                     isAmbient = false,
-                    ambientPixelColor = Color.WHITE
+                    ambientPixelColor = Color.WHITE,
+                    wrapIconsInArc = arcIcons,
+                    fillCircularBackground = fillCircle,
+                    topInsetFrac = 0.095f,
+                    bottomInsetFrac = 0.165f
                 )
 
-                // Inverted AMOLED AOD: active pixels only in pure opaque white on transparent background
-                // so WFF's tintColor="[CONFIGURATION.aodColor.0]" recolors them cleanly on #000000!
+                // Inverted AMOLED AOD: active pixels + curved arc icons in pure opaque white on
+                // transparent background so WFF's tintColor="[CONFIGURATION.aodColor.0]" recolors
+                // them cleanly on #000000 AMOLED black (bottom buttons are hidden in AOD!).
                 val ac = Canvas(ambientBmp)
                 ac.drawColor(Color.TRANSPARENT)
                 prepared.svgScene.drawWatchFaceScene(
@@ -111,7 +117,11 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
                     style = store.lcdStyle,
                     fullScreenLcd = true,
                     isAmbient = true,
-                    ambientPixelColor = Color.WHITE
+                    ambientPixelColor = Color.WHITE,
+                    wrapIconsInArc = arcIcons,
+                    fillCircularBackground = false,
+                    topInsetFrac = 0.105f,
+                    bottomInsetFrac = 0.055f
                 )
             } finally {
                 prepared.svgScene.recycle()
@@ -148,27 +158,26 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
     }
 
     private fun renderPlaceholderBitmaps(): Pair<Bitmap, Bitmap> {
-        val w = 320
-        val h = 248
-        val iBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val aBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val size = 450
+        val iBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val aBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val ic = Canvas(iBmp)
         val ac = Canvas(aBmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = 0xFFB8C8A8.toInt()
-        ic.drawRoundRect(RectF(8f, 8f, w - 8f, h - 8f), 20f, 20f, p)
+        ic.drawCircle(size * 0.5f, size * 0.5f, size * 0.5f, p)
 
         p.color = 0xFF1A2618.toInt()
         p.textAlign = Paint.Align.CENTER
-        p.textSize = 28f
+        p.textSize = 36f
         p.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-        ic.drawText("BrickEmuPy", w * 0.5f, h * 0.48f, p)
-        p.textSize = 18f
-        ic.drawText("Tap to Play Live", w * 0.5f, h * 0.64f, p)
+        ic.drawText("BrickEmuPy", size * 0.5f, size * 0.48f, p)
+        p.textSize = 22f
+        ic.drawText("Tap to Play Live", size * 0.5f, size * 0.58f, p)
 
         p.color = Color.WHITE
-        p.textSize = 28f
-        ac.drawText("BrickEmuPy", w * 0.5f, h * 0.54f, p)
+        p.textSize = 36f
+        ac.drawText("BrickEmuPy", size * 0.5f, size * 0.52f, p)
         return iBmp to aBmp
     }
 }
