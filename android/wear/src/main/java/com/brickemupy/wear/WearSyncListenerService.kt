@@ -24,6 +24,8 @@ class WearSyncListenerService : WearableListenerService() {
         const val PATH_MIRROR_START = "/brickemupy/mirror/start"
         const val PATH_MIRROR_STOP = "/brickemupy/mirror/stop"
         const val PATH_LIVE_VRAM = "/brickemupy/mirror/vram"
+        const val PATH_LIVE_AUDIO = "/brickemupy/mirror/audio"
+        const val PATH_LIVE_AUDIO_RESET = "/brickemupy/mirror/audio_reset"
         const val PATH_REMOTE_INPUT = "/brickemupy/mirror/input"
     }
 

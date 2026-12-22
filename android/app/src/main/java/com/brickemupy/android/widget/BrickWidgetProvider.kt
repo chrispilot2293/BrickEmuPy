@@ -75,13 +75,24 @@ class BrickWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        fun resolveWidgetSizes(appWidgetManager: AppWidgetManager, appWidgetId: Int): List<SizeF> {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return emptyList()
+            val opts = appWidgetManager.getAppWidgetOptions(appWidgetId)
+            @Suppress("DEPRECATION")
+            val raw = opts.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+                ?: return emptyList()
+            return raw.distinctBy { "${it.width.roundToInt()}x${it.height.roundToInt()}" }.take(2)
+        }
+
         /**
          * Computes a Binder-safe composite Bitmap size matching the **exact SVG aspect ratio**
-         * (or LCD aspect ratio in Full-Screen LCD mode) so fitCenter NEVER squishes the image.
+         * (or LCD aspect ratio in Full-Screen LCD mode) so fitCenter NEVER squishes the image
+         * and multi-size RemoteViews never exceed Android's 1 MB Binder IPC transaction limit.
          */
         fun computeAspectPreservingBitmapSize(
             scene: BrickSvgScene,
-            fullScreenLcd: Boolean
+            fullScreenLcd: Boolean,
+            sizeVariantCount: Int = 1
         ): Pair<Int, Int> {
             val aspect = if (fullScreenLcd) {
                 val lcd = scene.lcdDisplayBounds
@@ -89,11 +100,42 @@ class BrickWidgetProvider : AppWidgetProvider() {
             } else {
                 (scene.viewBoxWidth / scene.viewBoxHeight.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
             }
-            val h = sqrt(MAX_WIDGET_BITMAP_PIXELS / aspect)
+            val budget = MAX_WIDGET_BITMAP_PIXELS / sizeVariantCount.coerceIn(1, 2).toFloat()
+            val h = sqrt(budget / aspect)
             val w = h * aspect
-            val bmpW = w.roundToInt().coerceIn(160, 560)
-            val bmpH = h.roundToInt().coerceIn(160, 620)
+            val bmpW = w.roundToInt().coerceIn(150, 540)
+            val bmpH = h.roundToInt().coerceIn(150, 600)
             return bmpW to bmpH
+        }
+
+        /**
+         * Builds a partial RemoteViews that matches the widget's layout structure (including
+         * API 31+ multi-size RemoteViews maps for Frameless widgets) so live frame updates
+         * merge cleanly on all launchers without breaking button hitboxes.
+         */
+        fun buildPartialImageRemoteViews(
+            context: Context,
+            appWidgetManager: AppWidgetManager,
+            appWidgetId: Int,
+            frameless: Boolean,
+            bmp: Bitmap
+        ): RemoteViews {
+            val layoutId = if (frameless) R.layout.widget_brick_frameless else R.layout.widget_brick
+            if (frameless && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val sizes = resolveWidgetSizes(appWidgetManager, appWidgetId)
+                if (sizes.size > 1) {
+                    val map = LinkedHashMap<SizeF, RemoteViews>(sizes.size)
+                    for (sz in sizes) {
+                        map[sz] = RemoteViews(context.packageName, layoutId).apply {
+                            setImageViewBitmap(R.id.widget_device_image, bmp)
+                        }
+                    }
+                    return RemoteViews(map)
+                }
+            }
+            return RemoteViews(context.packageName, layoutId).apply {
+                setImageViewBitmap(R.id.widget_device_image, bmp)
+            }
         }
 
         /**
@@ -231,7 +273,9 @@ class BrickWidgetProvider : AppWidgetProvider() {
 
             try {
                 val activeVram = vram ?: repo.loadVramSnapshot(targetGame.id)
-                val (bmpW, bmpH) = computeAspectPreservingBitmapSize(activeScene, fullScreenLcd)
+                val framelessSizes = if (frameless) resolveWidgetSizes(appWidgetManager, appWidgetId) else emptyList()
+                val sizeVariantCount = if (frameless && framelessSizes.size > 1) framelessSizes.size else 1
+                val (bmpW, bmpH) = computeAspectPreservingBitmapSize(activeScene, fullScreenLcd, sizeVariantCount)
                 val bmp = activeScene.renderCompositeBitmap(
                     outWidth = bmpW,
                     outHeight = bmpH,
@@ -254,11 +298,9 @@ class BrickWidgetProvider : AppWidgetProvider() {
                 if (frameless) {
                     val opts = appWidgetManager.getAppWidgetOptions(appWidgetId)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        @Suppress("DEPRECATION")
-                        val sizes = opts.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
-                        if (!sizes.isNullOrEmpty()) {
-                            val mapping = LinkedHashMap<SizeF, RemoteViews>()
-                            for (sz in sizes) {
+                        if (framelessSizes.size > 1) {
+                            val mapping = LinkedHashMap<SizeF, RemoteViews>(framelessSizes.size)
+                            for (sz in framelessSizes) {
                                 mapping[sz] = buildFramelessRemoteViewsForSize(
                                     context,
                                     appWidgetId,
@@ -270,6 +312,18 @@ class BrickWidgetProvider : AppWidgetProvider() {
                                 )
                             }
                             appWidgetManager.updateAppWidget(appWidgetId, RemoteViews(mapping))
+                        } else if (framelessSizes.size == 1) {
+                            val sz = framelessSizes.first()
+                            val rv = buildFramelessRemoteViewsForSize(
+                                context,
+                                appWidgetId,
+                                sz.width,
+                                sz.height,
+                                activeScene,
+                                bmp,
+                                launchPi
+                            )
+                            appWidgetManager.updateAppWidget(appWidgetId, rv)
                         } else {
                             val isLand = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
                             val wDp = opts.getInt(
@@ -420,6 +474,10 @@ class BrickWidgetProvider : AppWidgetProvider() {
         val action = intent.action ?: return
         val widgetId = intent.getIntExtra(EXTRA_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
         when (action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                refreshAllWidgets(context.applicationContext)
+            }
             ACTION_WIDGET_BUTTON -> {
                 val btnId = intent.getStringExtra(EXTRA_BUTTON_ID) ?: return
                 if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {

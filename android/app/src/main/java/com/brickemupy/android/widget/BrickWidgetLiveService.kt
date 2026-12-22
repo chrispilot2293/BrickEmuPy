@@ -161,6 +161,19 @@ class BrickWidgetLiveService : Service() {
     private val screenOn = AtomicBoolean(true)
     @Volatile
     private var globalMuted: Boolean = false
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private fun updateWakeLock() {
+        val shouldHold = screenOn.get() && !mainAppForeground && runtimes.isNotEmpty()
+        runCatching {
+            val wl = wakeLock ?: return
+            if (shouldHold) {
+                if (!wl.isHeld) wl.acquire(30 * 60 * 1000L) // 30-min safety timeout, renewed on interactions
+            } else {
+                if (wl.isHeld) wl.release()
+            }
+        }
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -168,11 +181,13 @@ class BrickWidgetLiveService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOn.set(false)
                     pauseAllRuntimes(persist = true)
+                    updateWakeLock()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     screenOn.set(true)
                     if (!mainAppForeground) {
                         resumeAllRuntimes(reloadFromDisk = false)
+                        updateWakeLock()
                     }
                 }
             }
@@ -183,6 +198,9 @@ class BrickWidgetLiveService : Service() {
         super.onCreate()
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         screenOn.set(pm?.isInteractive ?: true)
+        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BrickEmuPy:LiveWidget")?.apply {
+            setReferenceCounted(false)
+        }
         createNotificationChannel()
         startForegroundCompat()
 
@@ -192,6 +210,14 @@ class BrickWidgetLiveService : Service() {
             addAction(Intent.ACTION_USER_PRESENT)
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // Keep placed home screen widgets alive even when the user swipes BrickEmuPy from Recents
+        if (hasAnyWidgets(applicationContext)) {
+            startOrSync(applicationContext)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -339,6 +365,13 @@ class BrickWidgetLiveService : Service() {
             gameTitle = targetGame.displayName
         )
 
+        val mgr = AppWidgetManager.getInstance(applicationContext)
+        val sizeVariantCount = if (effectiveCfg.framelessSvgButtons) {
+            BrickWidgetProvider.resolveWidgetSizes(mgr, appWidgetId).size.coerceAtLeast(1)
+        } else {
+            1
+        }
+
         if (existing != null &&
             existing.gameId == targetGame.id &&
             existing.config == effectiveCfg
@@ -346,17 +379,19 @@ class BrickWidgetLiveService : Service() {
             existing.lcdStyle = prefs.lcdStyle
             val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(
                 existing.scene,
-                effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons
+                effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons,
+                sizeVariantCount
             )
             existing.bmpW = bw
             existing.bmpH = bh
             BrickWidgetProvider.pushFullWidgetLayout(
                 context = applicationContext,
-                appWidgetManager = AppWidgetManager.getInstance(applicationContext),
+                appWidgetManager = mgr,
                 appWidgetId = appWidgetId,
                 scene = existing.scene,
                 vram = existing.lastVram
             )
+            updateWakeLock()
             return
         }
 
@@ -365,10 +400,10 @@ class BrickWidgetLiveService : Service() {
         }
 
         val prepared = runCatching { repo.prepareSession(targetGame, prefs) }.getOrNull() ?: return
-        val mgr = AppWidgetManager.getInstance(applicationContext)
         val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(
             prepared.svgScene,
-            effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons
+            effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons,
+            sizeVariantCount
         )
         val savedState = repo.loadStateBytes(targetGame.id)
         val initialVram = repo.loadVramSnapshot(targetGame.id)
@@ -395,6 +430,7 @@ class BrickWidgetLiveService : Service() {
             lastVram = initialVram
         )
         runtimes[appWidgetId] = runtime
+        updateWakeLock()
 
         // Push full layout (controls / SVG hitboxes + initial frame) once
         BrickWidgetProvider.pushFullWidgetLayout(
@@ -433,16 +469,15 @@ class BrickWidgetLiveService : Service() {
                                 style = runtime.lcdStyle,
                                 fullScreenLcd = runtime.config.fullScreenLcd && !runtime.config.framelessSvgButtons
                             )
-                            val layoutId = if (runtime.config.framelessSvgButtons) {
-                                R.layout.widget_brick_frameless
-                            } else {
-                                R.layout.widget_brick
-                            }
-                            val partial = RemoteViews(packageName, layoutId).apply {
-                                setImageViewBitmap(R.id.widget_device_image, bmp)
-                            }
-                            AppWidgetManager.getInstance(applicationContext)
-                                .partiallyUpdateAppWidget(appWidgetId, partial)
+                            val widgetMgr = AppWidgetManager.getInstance(applicationContext)
+                            val partial = BrickWidgetProvider.buildPartialImageRemoteViews(
+                                context = applicationContext,
+                                appWidgetManager = widgetMgr,
+                                appWidgetId = appWidgetId,
+                                frameless = runtime.config.framelessSvgButtons,
+                                bmp = bmp
+                            )
+                            widgetMgr.partiallyUpdateAppWidget(appWidgetId, partial)
                         } catch (_: Throwable) {
                         } finally {
                             runtime.renderInFlight.set(false)
@@ -483,6 +518,7 @@ class BrickWidgetLiveService : Service() {
                 }
             }
         }
+        updateWakeLock()
     }
 
     private fun resumeAllRuntimes(reloadFromDisk: Boolean) {
@@ -500,6 +536,7 @@ class BrickWidgetLiveService : Service() {
                 rt.audioEngine.setMuted(globalMuted || !rt.soundEnabled || (prefs?.audioMuted ?: false))
                 rt.bridge.resume()
             }
+            updateWakeLock()
         }
     }
 
@@ -515,17 +552,21 @@ class BrickWidgetLiveService : Service() {
         runCatching { rt.bridge.stopSession() }
         runCatching { rt.audioEngine.stop() }
         runCatching { rt.scene.recycle() }
+        updateWakeLock()
     }
 
     private fun stopAllRuntimes(persist: Boolean) {
         for (id in runtimes.keys.toList()) {
             stopRuntime(id, persist = persist)
         }
+        updateWakeLock()
     }
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(screenReceiver) }
         stopAllRuntimes(persist = true)
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        wakeLock = null
         scope.cancel()
         super.onDestroy()
     }
@@ -585,10 +626,12 @@ class BrickWidgetLiveService : Service() {
 
     private fun startForegroundCompat() {
         val notif = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(NOTIFICATION_ID, notif)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
         }
     }
 

@@ -328,4 +328,66 @@ class AudioEngine {
     fun setVolume(vol: Float) {
         volume = vol.coerceIn(0f, 1f)
     }
+
+    object WireCodec {
+        private const val TAG_RAW: Byte = 0
+        private const val TAG_DEFLATE: Byte = 1
+        private const val COMPRESS_THRESHOLD_BYTES = 240
+
+        fun encode(packedEvents: ByteArray): ByteArray {
+            if (packedEvents.size <= COMPRESS_THRESHOLD_BYTES) {
+                val out = ByteArray(packedEvents.size + 1)
+                out[0] = TAG_RAW
+                System.arraycopy(packedEvents, 0, out, 1, packedEvents.size)
+                return out
+            }
+            val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
+            try {
+                deflater.setInput(packedEvents)
+                deflater.finish()
+                val baos = java.io.ByteArrayOutputStream(packedEvents.size / 3 + 16)
+                baos.write(TAG_DEFLATE.toInt())
+                val buf = ByteArray(1024)
+                while (!deflater.finished()) {
+                    val n = deflater.deflate(buf)
+                    if (n > 0) baos.write(buf, 0, n) else break
+                }
+                val compressed = baos.toByteArray()
+                if (compressed.size < packedEvents.size + 1) {
+                    return compressed
+                }
+            } finally {
+                deflater.end()
+            }
+            val raw = ByteArray(packedEvents.size + 1)
+            raw[0] = TAG_RAW
+            System.arraycopy(packedEvents, 0, raw, 1, packedEvents.size)
+            return raw
+        }
+
+        fun decode(wirePayload: ByteArray): ByteArray {
+            if (wirePayload.size <= 1) return ByteArray(0)
+            return when (wirePayload[0]) {
+                TAG_RAW -> wirePayload.copyOfRange(1, wirePayload.size)
+                TAG_DEFLATE -> {
+                    val inflater = java.util.zip.Inflater()
+                    try {
+                        inflater.setInput(wirePayload, 1, wirePayload.size - 1)
+                        val baos = java.io.ByteArrayOutputStream(wirePayload.size * 4)
+                        val buf = ByteArray(2048)
+                        while (!inflater.finished()) {
+                            val n = inflater.inflate(buf)
+                            if (n > 0) baos.write(buf, 0, n) else if (inflater.needsInput() || inflater.needsDictionary()) break
+                        }
+                        baos.toByteArray()
+                    } catch (_: Throwable) {
+                        ByteArray(0)
+                    } finally {
+                        inflater.end()
+                    }
+                }
+                else -> ByteArray(0)
+            }
+        }
+    }
 }

@@ -131,4 +131,57 @@ class BrickEmuUnitTest {
         val peak = checkBuf.maxOf { abs(it) }
         assertTrue("Expected audible continuous SPLB32 tone after jitter, peak=$peak", peak > 1000.0)
     }
+
+    @Test
+    fun wireCodec_roundTripsAndCompressesSplb32AudioBurst() {
+        val count = 160
+        val buf = java.nio.ByteBuffer.allocate(count * AudioEngine.EVENT_RECORD_BYTES)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var sign = 1.0
+        for (i in 0 until count) {
+            sign = -sign
+            buf.putInt(0)
+            buf.putInt(0)
+            buf.putDouble(0.0)
+            buf.putDouble(sign)
+            buf.putDouble(i / 4096.0)
+            buf.putDouble(0.0)
+        }
+        val raw = buf.array()
+        val encoded = AudioEngine.WireCodec.encode(raw)
+        val decoded = AudioEngine.WireCodec.decode(encoded)
+        assertTrue("Expected lossless wire decode", raw.contentEquals(decoded))
+        assertTrue(
+            "Expected significant compression for SPLB32 toggle burst: ${encoded.size} vs ${raw.size}",
+            encoded.size < raw.size / 2
+        )
+    }
+
+    @Test
+    fun mirrorHub_routesAudioToWatchWhenWatchInputUsedAndBackOnPhoneInput() {
+        val hub = com.brickemupy.android.wearsync.PhoneWearMirrorHub
+        hub.removeMirrorWatch("watch-1")
+        hub.setMainAppForeground(true)
+        assertTrue(!hub.shouldRouteAudioToWatch())
+
+        // Watch opens mirror -> audio routes to watch speaker
+        hub.addMirrorWatch("watch-1")
+        assertTrue(hub.shouldRouteAudioToWatch())
+
+        // User interacts on phone -> audio switches back to phone speaker
+        hub.setAudioRoutedToWatch(false)
+        assertTrue(!hub.shouldRouteAudioToWatch())
+
+        // User interacts on watch -> audio switches back to watch speaker
+        hub.dispatchRemoteInput("P:btnCenter")
+        assertTrue(hub.shouldRouteAudioToWatch())
+
+        // Phone goes to background while watch is open -> stays on watch speaker
+        hub.setMainAppForeground(false)
+        assertTrue(hub.shouldRouteAudioToWatch())
+
+        // Watch closes mirror -> audio routing resets cleanly
+        hub.removeMirrorWatch("watch-1")
+        assertTrue(!hub.shouldRouteAudioToWatch())
+    }
 }

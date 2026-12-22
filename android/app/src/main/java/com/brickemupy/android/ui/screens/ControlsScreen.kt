@@ -18,6 +18,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Keyboard
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Watch
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material.icons.rounded.Wifi
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -53,20 +56,27 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.brickemupy.android.model.ControlDefaults
 import com.brickemupy.android.model.ControlShape
 import com.brickemupy.android.model.HapticStrength
 import com.brickemupy.android.ui.EmulatorUiState
 import com.brickemupy.android.ui.EmulatorViewModel
 import com.brickemupy.android.ui.components.WearAdbInstallDialog
+import com.brickemupy.android.util.BackgroundRestrictionHelper
+import com.brickemupy.android.widget.BrickWidgetProvider
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -77,12 +87,27 @@ fun ControlsScreen(
     onShareWearApk: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val global = uiState.prefs.globalControls
     val profile = uiState.activeControlProfile
     var renamingButtonId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
     var showWearAdbWizard by remember { mutableStateOf(false) }
+    var isUnrestrictedBackground by remember {
+        mutableStateOf(BackgroundRestrictionHelper.isUnrestricted(context))
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isUnrestrictedBackground = BackgroundRestrictionHelper.isUnrestricted(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -350,6 +375,83 @@ fun ControlsScreen(
                                 "Sync Clock Now (Unsupported on Active Core)"
                             }
                         )
+                    }
+                }
+            }
+        }
+
+        // Unrestricted Background Execution & Live Home Screen Widgets Card
+        item {
+            Card(
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isUnrestrictedBackground) Icons.Rounded.CheckCircle else Icons.Rounded.BatteryChargingFull,
+                            contentDescription = null,
+                            tint = if (isUnrestrictedBackground) cs.primary else cs.tertiary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Background & Live Widgets", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (isUnrestrictedBackground) {
+                                    "Unrestricted background execution is active"
+                                } else {
+                                    "Battery optimization is enabled — may throttle live widgets"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isUnrestrictedBackground) cs.primary else cs.tertiary
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Allowing unrestricted background usage keeps real-time Home Screen Widgets and Phone-to-Watch Live Mirroring running smoothly without Android freezing the emulator.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    if (!isUnrestrictedBackground) {
+                        Button(
+                            onClick = { BackgroundRestrictionHelper.requestUnrestrictedBackground(context) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Allow Unrestricted Background")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { BrickWidgetProvider.refreshAllWidgets(context) },
+                            modifier = Modifier.weight(1f),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restart Widgets")
+                        }
+                        OutlinedButton(
+                            onClick = { BackgroundRestrictionHelper.openAppBatterySettings(context) },
+                            modifier = Modifier.weight(1f),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Text("App Settings")
+                        }
                     }
                 }
             }

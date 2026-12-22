@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Widgets
@@ -29,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,10 +50,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.brickemupy.android.data.GameRepository
 import com.brickemupy.android.data.SettingsStore
 import com.brickemupy.android.model.BrickGameEntry
 import com.brickemupy.android.ui.theme.BrickEmuExpressiveTheme
+import com.brickemupy.android.util.BackgroundRestrictionHelper
 import kotlinx.coroutines.flow.first
 
 /**
@@ -90,6 +97,18 @@ class BrickWidgetConfigActivity : ComponentActivity() {
             var fullScreenLcd by remember { mutableStateOf(existingCfg?.fullScreenLcd ?: false) }
             var showQuickButtons by remember { mutableStateOf(existingCfg?.showQuickButtons ?: true) }
             var loading by remember { mutableStateOf(true) }
+            var isUnrestricted by remember { mutableStateOf(BackgroundRestrictionHelper.isUnrestricted(applicationContext)) }
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val obs = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        isUnrestricted = BackgroundRestrictionHelper.isUnrestricted(applicationContext)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
 
             LaunchedEffect(Unit) {
                 val prefs = SettingsStore(applicationContext).stateFlow.first()
@@ -121,6 +140,10 @@ class BrickWidgetConfigActivity : ComponentActivity() {
                     soundEnabled = soundEnabled,
                     fullScreenLcd = fullScreenLcd,
                     showQuickButtons = showQuickButtons,
+                    isUnrestrictedBackground = isUnrestricted,
+                    onRequestUnrestricted = {
+                        BackgroundRestrictionHelper.requestUnrestrictedBackground(this@BrickWidgetConfigActivity)
+                    },
                     onSelectGame = { selectedGameId = it },
                     onToggleFrameless = {
                         framelessSvgButtons = it
@@ -164,6 +187,8 @@ private fun WidgetSelectorScreen(
     soundEnabled: Boolean,
     fullScreenLcd: Boolean,
     showQuickButtons: Boolean,
+    isUnrestrictedBackground: Boolean,
+    onRequestUnrestricted: () -> Unit,
     onSelectGame: (String) -> Unit,
     onToggleFrameless: (Boolean) -> Unit,
     onToggleSound: (Boolean) -> Unit,
@@ -219,6 +244,60 @@ private fun WidgetSelectorScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = cs.onSurfaceVariant
                         )
+                    }
+                }
+
+                item {
+                    Card(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isUnrestrictedBackground) cs.primaryContainer else cs.tertiaryContainer
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isUnrestrictedBackground) Icons.Rounded.CheckCircle else Icons.Rounded.BatteryChargingFull,
+                                    contentDescription = null,
+                                    tint = if (isUnrestrictedBackground) cs.onPrimaryContainer else cs.onTertiaryContainer
+                                )
+                                Text(
+                                    text = if (isUnrestrictedBackground) {
+                                        "Unrestricted Background Active"
+                                    } else {
+                                        "Allow Unrestricted Background (Recommended)"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isUnrestrictedBackground) cs.onPrimaryContainer else cs.onTertiaryContainer
+                                )
+                            }
+                            Text(
+                                text = if (isUnrestrictedBackground) {
+                                    "Android battery optimizations are bypassed so live widgets and Wear OS mirroring never freeze in the background."
+                                } else {
+                                    "Android may pause live home screen widgets when battery optimization is enabled. Tap below to allow unrestricted background execution."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isUnrestrictedBackground) cs.onPrimaryContainer else cs.onTertiaryContainer
+                            )
+                            if (!isUnrestrictedBackground) {
+                                FilledTonalButton(
+                                    onClick = onRequestUnrestricted,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = MaterialTheme.shapes.large
+                                ) {
+                                    Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Allow Unrestricted Background")
+                                }
+                            }
+                        }
                     }
                 }
 

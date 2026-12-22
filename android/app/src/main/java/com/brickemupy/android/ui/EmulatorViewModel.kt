@@ -148,9 +148,14 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         // Real-time Phone <-> Watch Live Mirror: handle instant remote button inputs from watch
         PhoneWearMirrorHub.registerForegroundInputHandler { cmd ->
             when {
-                cmd.startsWith("P:") -> pressButton(cmd.removePrefix("P:"))
-                cmd.startsWith("R:") -> releaseButton(cmd.removePrefix("R:"))
-                cmd == "RESET" -> resetEmulation()
+                cmd.startsWith("P:") -> pressButtonFromWatch(cmd.removePrefix("P:"))
+                cmd.startsWith("R:") -> releaseButtonFromWatch(cmd.removePrefix("R:"))
+                cmd == "RESET" -> {
+                    PhoneWearMirrorHub.setAudioRoutedToWatch(true)
+                    audioEngine.reset()
+                    resetEmulation()
+                    PhoneWearMirrorHub.broadcastAudioReset(appContext)
+                }
                 cmd == "CLOCK" -> syncClockNow()
             }
         }
@@ -158,6 +163,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         // When a watch starts Live Mirroring while the phone app is open, push active handheld SVG + live VRAM
         viewModelScope.launch {
             PhoneWearSyncBus.mirrorStarted.collect { nodeId ->
+                audioEngine.reset()
                 val cur = _uiState.value.activeGame ?: return@collect
                 if (cur.isPlayable) {
                     val state = withContext(Dispatchers.IO) { bridge.exportStateBytes() }
@@ -342,11 +348,18 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
 
         override fun onAudioBatch(packedEvents: ByteArray) {
-            audioEngine.submitBatch(packedEvents)
+            if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
+                PhoneWearMirrorHub.broadcastAudio(appContext, packedEvents)
+            } else {
+                audioEngine.submitBatch(packedEvents)
+            }
         }
 
         override fun onAudioReset() {
             audioEngine.reset()
+            if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
+                PhoneWearMirrorHub.broadcastAudioReset(appContext)
+            }
         }
 
         override fun onSvgElement(elementId: String, visible: Boolean) {
@@ -544,6 +557,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     // --- Button Input + Haptics ---
     fun pressButton(buttonId: String) {
+        if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
+            PhoneWearMirrorHub.setAudioRoutedToWatch(false)
+            PhoneWearMirrorHub.broadcastAudioReset(appContext)
+        }
         bridge.pressButton(buttonId)
         handheldViewRef?.get()?.setExternalButtonHighlight(buttonId, true)
         _uiState.update { it.copy(pressedButtonIds = it.pressedButtonIds + buttonId) }
@@ -551,6 +568,23 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun releaseButton(buttonId: String) {
+        bridge.releaseButton(buttonId)
+        handheldViewRef?.get()?.setExternalButtonHighlight(buttonId, false)
+        _uiState.update { it.copy(pressedButtonIds = it.pressedButtonIds - buttonId) }
+    }
+
+    private fun pressButtonFromWatch(buttonId: String) {
+        val wasRouted = PhoneWearMirrorHub.shouldRouteAudioToWatch()
+        PhoneWearMirrorHub.setAudioRoutedToWatch(true)
+        if (!wasRouted) {
+            audioEngine.reset()
+        }
+        bridge.pressButton(buttonId)
+        handheldViewRef?.get()?.setExternalButtonHighlight(buttonId, true)
+        _uiState.update { it.copy(pressedButtonIds = it.pressedButtonIds + buttonId) }
+    }
+
+    private fun releaseButtonFromWatch(buttonId: String) {
         bridge.releaseButton(buttonId)
         handheldViewRef?.get()?.setExternalButtonHighlight(buttonId, false)
         _uiState.update { it.copy(pressedButtonIds = it.pressedButtonIds - buttonId) }

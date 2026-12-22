@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.brickemupy.android.MainActivity
@@ -29,7 +30,8 @@ import kotlinx.coroutines.launch
 /**
  * Lightweight Phone Foreground Service that runs the active handheld natively on the phone's fast
  * CPU when the user opens BrickEmuPy on their Wear OS watch while the phone app is closed/in-pocket,
- * streaming 256-byte live VRAM frames at ~18 FPS and accepting instant remote button presses.
+ * streaming 256-byte live VRAM frames at ~18 FPS, live Watch Speaker audio, and accepting instant
+ * remote button presses.
  */
 class PhoneWearMirrorService : Service() {
 
@@ -61,6 +63,7 @@ class PhoneWearMirrorService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var bridge: EmulatorBridge
+    private var wakeLock: PowerManager.WakeLock? = null
     @Volatile
     private var activeGameId: String? = null
     @Volatile
@@ -71,14 +74,25 @@ class PhoneWearMirrorService : Service() {
     override fun onCreate() {
         super.onCreate()
         bridge = EmulatorBridge(applicationContext)
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BrickEmuPy:WearMirror")?.apply {
+            setReferenceCounted(false)
+            runCatching { acquire(30 * 60 * 1000L) }
+        }
         createChannel()
         startForegroundCompat()
 
         PhoneWearMirrorHub.registerBackgroundInputHandler { cmd ->
+            runCatching {
+                if (wakeLock?.isHeld == false) wakeLock?.acquire(30 * 60 * 1000L)
+            }
             when {
                 cmd.startsWith("P:") -> bridge.pressButton(cmd.removePrefix("P:"))
                 cmd.startsWith("R:") -> bridge.releaseButton(cmd.removePrefix("R:"))
-                cmd == "RESET" -> bridge.reset()
+                cmd == "RESET" -> {
+                    bridge.reset()
+                    PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
+                }
                 cmd == "CLOCK" -> bridge.syncClockToAndroidNow(force = true)
             }
         }
@@ -99,7 +113,7 @@ class PhoneWearMirrorService : Service() {
                     PhoneWearMirrorHub.addMirrorWatch(nodeId)
                 }
                 if (PhoneWearMirrorHub.isMainAppForeground()) {
-                    // MainActivity is already running & mirroring live VRAM; avoid duplicate emulator!
+                    // MainActivity is already running & mirroring live VRAM + watch audio; avoid duplicate emulator!
                     persistAndStop()
                     return START_NOT_STICKY
                 }
@@ -123,7 +137,7 @@ class PhoneWearMirrorService : Service() {
         if (!alreadyRunning) {
             persistCurrentState()
             val prepared = runCatching { repo.prepareSession(entry, prefs) }.getOrNull() ?: return
-            prepared.svgScene.recycle() // Service only needs CPU + VRAM bytes!
+            prepared.svgScene.recycle() // Service only needs CPU + VRAM + audio bytes!
             activeGameId = entry.id
             activeGameTitle = entry.displayName
             updateNotification()
@@ -137,8 +151,13 @@ class PhoneWearMirrorService : Service() {
                         latestVram = vram
                         PhoneWearMirrorHub.broadcastVram(applicationContext, vram)
                     }
-                    override fun onAudioBatch(packedEvents: ByteArray) {}
-                    override fun onAudioReset() {}
+                    override fun onAudioBatch(packedEvents: ByteArray) {
+                        // Stream audio exclusively to the watch speaker — keep pocket phone silent!
+                        PhoneWearMirrorHub.broadcastAudio(applicationContext, packedEvents)
+                    }
+                    override fun onAudioReset() {
+                        PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
+                    }
                     override fun onSvgElement(elementId: String, visible: Boolean) {}
                     override fun onClockSyncResult(success: Boolean, message: String) {}
                     override fun onError(message: String) {}
@@ -174,8 +193,10 @@ class PhoneWearMirrorService : Service() {
 
     private fun persistAndStop() {
         PhoneWearMirrorHub.registerBackgroundInputHandler(null)
+        PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
         persistCurrentState()
         runCatching { bridge.stopSession() }
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         activeGameId = null
         BrickWidgetProvider.refreshAllWidgets(applicationContext)
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -186,6 +207,8 @@ class PhoneWearMirrorService : Service() {
         PhoneWearMirrorHub.registerBackgroundInputHandler(null)
         persistCurrentState()
         runCatching { bridge.stopSession() }
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        wakeLock = null
         scope.cancel()
         super.onDestroy()
     }
@@ -198,7 +221,7 @@ class PhoneWearMirrorService : Service() {
                 "Wear OS Live Mirror",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Streams live handheld display and remote controls to your Wear OS watch"
+                description = "Streams live handheld display, watch audio, and remote controls to your Wear OS watch"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
@@ -223,7 +246,7 @@ class PhoneWearMirrorService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Wear OS Live Mirror: $activeGameTitle")
-            .setContentText("Streaming real-time LCD display & controls to watch")
+            .setContentText("Streaming real-time LCD display & audio to watch speaker")
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openPi)
@@ -233,10 +256,12 @@ class PhoneWearMirrorService : Service() {
 
     private fun startForegroundCompat() {
         val notif = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(NOTIFICATION_ID, notif)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
         }
     }
 

@@ -121,11 +121,24 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     }
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
-        if (messageEvent.path == WearSyncListenerService.PATH_LIVE_VRAM &&
-            isLiveMirrorActive &&
-            messageEvent.data.isNotEmpty()
-        ) {
-            viewRef?.get()?.updateVram(messageEvent.data)
+        if (!isLiveMirrorActive) return
+        when (messageEvent.path) {
+            WearSyncListenerService.PATH_LIVE_VRAM -> {
+                if (messageEvent.data.isNotEmpty()) {
+                    viewRef?.get()?.updateVram(messageEvent.data)
+                }
+            }
+            WearSyncListenerService.PATH_LIVE_AUDIO -> {
+                if (!store.audioMuted && messageEvent.data.isNotEmpty()) {
+                    val decoded = AudioEngine.WireCodec.decode(messageEvent.data)
+                    if (decoded.isNotEmpty()) {
+                        audioEngine.submitBatch(decoded)
+                    }
+                }
+            }
+            WearSyncListenerService.PATH_LIVE_AUDIO_RESET -> {
+                audioEngine.reset()
+            }
         }
     }
 
@@ -612,11 +625,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     override fun onPause() {
         super.onPause()
         Wearable.getMessageClient(this).removeListener(this)
+        audioEngine.reset()
         if (isLiveMirrorActive) {
             stopPhoneMirrorSessionAsync()
         } else {
             bridge.pause()
-            audioEngine.reset()
             currentItem?.let { item ->
                 Thread {
                     bridge.exportStateBytes()?.let { store.saveLocalState(item, it) }
@@ -722,17 +735,15 @@ private fun WearQuickMenu(
                 Text("Align Clock", fontSize = 11.sp)
             }
         }
-        if (!liveMirror) {
-            item {
-                FilledTonalButton(onClick = onToggleMute, modifier = Modifier.fillMaxWidth()) {
-                    Icon(
-                        imageVector = if (muted) WearIcons.VolumeOff else WearIcons.VolumeUp,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.size(6.dp))
-                    Text(if (muted) "Unmute Audio" else "Mute Audio", fontSize = 11.sp)
-                }
+        item {
+            FilledTonalButton(onClick = onToggleMute, modifier = Modifier.fillMaxWidth()) {
+                Icon(
+                    imageVector = if (muted) WearIcons.VolumeOff else WearIcons.VolumeUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.size(6.dp))
+                Text(if (muted) "Unmute Watch Audio" else "Mute Watch Audio", fontSize = 11.sp)
             }
         }
         item {
