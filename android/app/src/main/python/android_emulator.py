@@ -15,7 +15,7 @@ from clock_sync import DeviceClockSynchronizer
 
 FPS = 60
 DISPLAY_UPDATE_NS = 1_000_000_000 / FPS
-CYCLE_SKIP_TIMEOUT_NS = 100_000_000
+CYCLE_SKIP_TIMEOUT_NS = 350_000_000
 
 CMD_QUIT = 0
 CMD_PAUSE = 1
@@ -35,7 +35,7 @@ CMD_SET_AUTO_SYNC_CLOCK = 8
 #   float64 goalTimeSec
 #   float64 durationSec
 _AUDIO_EVENT_STRUCT = struct.Struct("<iidddd")
-_AUDIO_BATCH_FLUSH_THRESHOLD = 40 * 128  # flush after 128 events (~16-32ms at high toggle rates)
+_AUDIO_BATCH_FLUSH_THRESHOLD = 40 * 32  # flush after 32 events (~8 ms at 2 kHz toggle rate)
 
 
 class AndroidEmulatorSession:
@@ -317,9 +317,6 @@ class AndroidEmulatorSession:
                 # on every instruction (checked every 64 instructions instead -> ~98% fewer syscalls),
                 # while keeping self._last_tick updated per instruction for exact SPLB32 audio timing!
                 target_tick = ns if ns < next_display else next_display
-                max_slice_end = last_tick + 6_000_000.0  # cap slice to 6 ms so inputs stay crisp
-                if target_tick > max_slice_end:
-                    target_tick = max_slice_end
 
                 if last_tick < target_tick:
                     step_count = 0
@@ -365,8 +362,8 @@ class AndroidEmulatorSession:
                         sleep(min(sleep_sec, 0.016))
 
                 if (ns - self._last_tick) > CYCLE_SKIP_TIMEOUT_NS:
+                    # Catch up timing cleanly without wiping AudioEngine mid-beep!
                     self._last_tick = ns
-                    self._reset_audio()
         except Exception as exc:
             self._callbacks.onError(f"Emulation error: {exc}")
         finally:
@@ -391,7 +388,7 @@ def _is_plain_state_value(val, depth=0):
 
 
 _SKIP_STATE_KEYS = {
-    "_ROM", "_SROM", "_interconnect", "_sound", "_execute", "_sfr_tbl",
+    "_ROM", "_SROM", "_rom_buf", "_interconnect", "_sound", "_execute", "_sfr_tbl",
     "_opcodes", "_mask", "_clock", "_mem_path",
 }
 

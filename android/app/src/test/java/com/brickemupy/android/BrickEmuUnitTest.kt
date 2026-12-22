@@ -107,4 +107,28 @@ class BrickEmuUnitTest {
         assertEquals(original.reflectorColor, decoded.reflectorColor)
         assertEquals(original.useCustomReflector, decoded.useCustomReflector)
     }
+
+    @Test
+    fun audioEngine_mildJitterDoesNotCutOffSplb32Beep() {
+        val channel = AudioEngine.Channel(AudioEngine.SAMPLE_RATE)
+        val halfPeriodSec = 1.0 / 4096.0 // 2048 Hz tone
+        var sign = 1.0
+        // Feed first 100 ms of toggles
+        for (i in 0 until 410) {
+            sign = -sign
+            channel.start(0.0, false, sign, i * halfPeriodSec, 0.0)
+        }
+        // Drain slightly ahead to simulate mild 4 MHz SPLB32 CPU jitter
+        val drainBuf = DoubleArray(AudioEngine.QUEUE_LEAD_SAMPLES.toInt() + 4500)
+        channel.mixInto(drainBuf, drainBuf.size)
+        // Feed next 100 ms of toggles — must NOT wipe the queue or silence the tone
+        for (i in 410 until 820) {
+            sign = -sign
+            channel.start(0.0, false, sign, i * halfPeriodSec, 0.0)
+        }
+        val checkBuf = DoubleArray(4096)
+        channel.mixInto(checkBuf, checkBuf.size)
+        val peak = checkBuf.maxOf { abs(it) }
+        assertTrue("Expected audible continuous SPLB32 tone after jitter, peak=$peak", peak > 1000.0)
+    }
 }

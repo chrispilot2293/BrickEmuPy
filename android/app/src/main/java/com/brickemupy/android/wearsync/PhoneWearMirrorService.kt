@@ -1,0 +1,247 @@
+package com.brickemupy.android.wearsync
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.brickemupy.android.MainActivity
+import com.brickemupy.android.R
+import com.brickemupy.android.data.GameRepository
+import com.brickemupy.android.data.SettingsStore
+import com.brickemupy.android.emulation.EmulatorBridge
+import com.brickemupy.android.emulation.EmulatorCallbacks
+import com.brickemupy.android.widget.BrickWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/**
+ * Lightweight Phone Foreground Service that runs the active handheld natively on the phone's fast
+ * CPU when the user opens BrickEmuPy on their Wear OS watch while the phone app is closed/in-pocket,
+ * streaming 256-byte live VRAM frames at ~18 FPS and accepting instant remote button presses.
+ */
+class PhoneWearMirrorService : Service() {
+
+    companion object {
+        const val ACTION_START_MIRROR = "com.brickemupy.android.wearsync.START_MIRROR"
+        const val ACTION_STOP_MIRROR = "com.brickemupy.android.wearsync.STOP_MIRROR"
+        const val EXTRA_NODE_ID = "extra_node_id"
+
+        private const val CHANNEL_ID = "brickemupy_wear_mirror"
+        private const val NOTIFICATION_ID = 4202
+
+        fun startForWatch(context: Context, nodeId: String) {
+            val intent = Intent(context.applicationContext, PhoneWearMirrorService::class.java).apply {
+                action = ACTION_START_MIRROR
+                putExtra(EXTRA_NODE_ID, nodeId)
+            }
+            runCatching {
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+            }
+        }
+
+        fun stopMirror(context: Context) {
+            val intent = Intent(context.applicationContext, PhoneWearMirrorService::class.java).apply {
+                action = ACTION_STOP_MIRROR
+            }
+            runCatching { context.applicationContext.startService(intent) }
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var bridge: EmulatorBridge
+    @Volatile
+    private var activeGameId: String? = null
+    @Volatile
+    private var activeGameTitle: String = "Handheld"
+    @Volatile
+    private var latestVram: ByteArray? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        bridge = EmulatorBridge(applicationContext)
+        createChannel()
+        startForegroundCompat()
+
+        PhoneWearMirrorHub.registerBackgroundInputHandler { cmd ->
+            when {
+                cmd.startsWith("P:") -> bridge.pressButton(cmd.removePrefix("P:"))
+                cmd.startsWith("R:") -> bridge.releaseButton(cmd.removePrefix("R:"))
+                cmd == "RESET" -> bridge.reset()
+                cmd == "CLOCK" -> bridge.syncClockToAndroidNow(force = true)
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundCompat()
+        when (intent?.action) {
+            ACTION_STOP_MIRROR -> {
+                persistAndStop()
+                return START_NOT_STICKY
+            }
+            ACTION_START_MIRROR -> {
+                val nodeId = intent.getStringExtra(EXTRA_NODE_ID)
+                if (!nodeId.isNullOrBlank()) {
+                    PhoneWearMirrorHub.addMirrorWatch(nodeId)
+                }
+                if (PhoneWearMirrorHub.isMainAppForeground()) {
+                    // MainActivity is already running & mirroring live VRAM; avoid duplicate emulator!
+                    persistAndStop()
+                    return START_NOT_STICKY
+                }
+                scope.launch {
+                    ensureRunningAndSyncBundle(nodeId)
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private suspend fun ensureRunningAndSyncBundle(targetNodeId: String?) {
+        val prefs = runCatching { SettingsStore(applicationContext).stateFlow.first() }.getOrNull() ?: return
+        val repo = GameRepository(applicationContext)
+        val catalog = repo.loadCatalog(prefs)
+        val entry = catalog.firstOrNull { it.id == prefs.lastGameId && it.isPlayable }
+            ?: catalog.firstOrNull { it.isPlayable }
+            ?: return
+
+        val alreadyRunning = activeGameId == entry.id
+        if (!alreadyRunning) {
+            persistCurrentState()
+            val prepared = runCatching { repo.prepareSession(entry, prefs) }.getOrNull() ?: return
+            prepared.svgScene.recycle() // Service only needs CPU + VRAM bytes!
+            activeGameId = entry.id
+            activeGameTitle = entry.displayName
+            updateNotification()
+
+            val savedState = repo.loadStateBytes(entry.id)
+            bridge.startSession(
+                configJson = prepared.resolvedConfigJson,
+                callbacks = object : EmulatorCallbacks {
+                    override fun onReady() {}
+                    override fun onVram(vram: ByteArray) {
+                        latestVram = vram
+                        PhoneWearMirrorHub.broadcastVram(applicationContext, vram)
+                    }
+                    override fun onAudioBatch(packedEvents: ByteArray) {}
+                    override fun onAudioReset() {}
+                    override fun onSvgElement(elementId: String, visible: Boolean) {}
+                    override fun onClockSyncResult(success: Boolean, message: String) {}
+                    override fun onError(message: String) {}
+                },
+                autoSyncClock = prefs.autoSyncClock,
+                initialStateBytes = savedState,
+                targetFps = 20
+            )
+        }
+
+        // Ensure the watch has the matching SVG/manifest bundle cached locally, then send a fresh VRAM frame
+        runCatching {
+            val state = bridge.exportStateBytes()
+            WearSyncManager(applicationContext).syncGameToWatches(
+                entry = entry,
+                prefs = prefs,
+                repo = repo,
+                liveStateBytes = state,
+                targetNodeId = targetNodeId
+            )
+        }
+        latestVram?.let { PhoneWearMirrorHub.broadcastVram(applicationContext, it, force = true) }
+    }
+
+    private fun persistCurrentState() {
+        val id = activeGameId ?: return
+        val repo = GameRepository(applicationContext)
+        runCatching {
+            bridge.exportStateBytes()?.let { repo.saveStateBytes(id, it) }
+            latestVram?.let { repo.saveVramSnapshot(id, it) }
+        }
+    }
+
+    private fun persistAndStop() {
+        PhoneWearMirrorHub.registerBackgroundInputHandler(null)
+        persistCurrentState()
+        runCatching { bridge.stopSession() }
+        activeGameId = null
+        BrickWidgetProvider.refreshAllWidgets(applicationContext)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        PhoneWearMirrorHub.registerBackgroundInputHandler(null)
+        persistCurrentState()
+        runCatching { bridge.stopSession() }
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Wear OS Live Mirror",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Streams live handheld display and remote controls to your Wear OS watch"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openPi = PendingIntent.getActivity(
+            this,
+            201,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopPi = PendingIntent.getService(
+            this,
+            202,
+            Intent(this, PhoneWearMirrorService::class.java).apply { action = ACTION_STOP_MIRROR },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Wear OS Live Mirror: $activeGameTitle")
+            .setContentText("Streaming real-time LCD display & controls to watch")
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openPi)
+            .addAction(0, "Stop Mirror", stopPi)
+            .build()
+    }
+
+    private fun startForegroundCompat() {
+        val notif = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(NOTIFICATION_ID, notif)
+        }
+    }
+
+    private fun updateNotification() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        nm.notify(NOTIFICATION_ID, buildNotification())
+    }
+}

@@ -1,6 +1,7 @@
 package com.brickemupy.wear
 
 import com.google.android.gms.wearable.ChannelClient
+import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 import kotlinx.coroutines.CoroutineScope
@@ -10,8 +11,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
 /**
- * Background WearableListenerService on Wear OS that receives ROM + SVG + live CPU/EEPROM state
- * ZIP streams pushed from the paired Android phone over ChannelClient.
+ * Background WearableListenerService on Wear OS that receives:
+ *  - ROM + SVG + live CPU/EEPROM state ZIP bundles pushed from the paired phone over ChannelClient
+ *  - Real-time 256-byte live VRAM frames pushed from the phone during Live Mirror Mode
  */
 class WearSyncListenerService : WearableListenerService() {
 
@@ -19,6 +21,10 @@ class WearSyncListenerService : WearableListenerService() {
         const val PATH_SYNC_BUNDLE = "/brickemupy/sync/bundle"
         const val PATH_STATE_BACK = "/brickemupy/sync/state_back"
         const val PATH_REQUEST_SYNC = "/brickemupy/cmd/request_sync"
+        const val PATH_MIRROR_START = "/brickemupy/mirror/start"
+        const val PATH_MIRROR_STOP = "/brickemupy/mirror/stop"
+        const val PATH_LIVE_VRAM = "/brickemupy/mirror/vram"
+        const val PATH_REMOTE_INPUT = "/brickemupy/mirror/input"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -37,6 +43,12 @@ class WearSyncListenerService : WearableListenerService() {
                     WearSyncBus.notifyBundleReceived(syncedId)
                 }
             }
+        }
+    }
+
+    override fun onMessageReceived(messageEvent: MessageEvent) {
+        if (messageEvent.path == PATH_LIVE_VRAM && messageEvent.data.isNotEmpty()) {
+            WearSyncBus.notifyLiveVram(messageEvent.data)
         }
     }
 }

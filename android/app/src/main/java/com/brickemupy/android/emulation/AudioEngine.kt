@@ -24,11 +24,11 @@ class AudioEngine {
         const val SAMPLE_RATE = 44100
         const val EVENT_RECORD_BYTES = 40
         private const val CHUNK_SAMPLES = 512
-        // Match desktop audio_engine.py's 4096-sample (~93 ms) lead buffer so 60 FPS batched
-        // frames and high-rate toggle streams (SPLB32) never underrun or alias.
-        internal const val QUEUE_LEAD_SAMPLES = 4096L
+        // 6144-sample (~139 ms) lead buffer absorbs high-clock SPLB32 (4 MHz) frame jitter
+        // cleanly without ever underrunning or cutting off beeps.
+        internal const val QUEUE_LEAD_SAMPLES = 6144L
         internal const val BASE_SOUND_LEVEL = 32767.0 * 0.25
-        private const val MAX_QUEUE_EVENTS = 16384
+        private const val MAX_QUEUE_EVENTS = 24576
     }
 
     internal data class ToneSpec(
@@ -58,11 +58,15 @@ class AudioEngine {
                 if (queue.isEmpty()) {
                     currentSample = rawSample
                 } else {
-                    // Guard against large clock drift or Android pause/hitch skew
                     val drift = goalSample - currentSample
-                    if (drift < -QUEUE_LEAD_SAMPLES || drift > sampleRate) {
+                    if (drift < -sampleRate || drift > sampleRate * 2L) {
+                        // Only hard-reset on extreme (>1s) OS suspend/pause skew
                         queue.clear()
                         currentSample = rawSample
+                    } else if (drift < 512L) {
+                        // Mild CPU jitter on 4 MHz SPLB32: gently pull playback cursor back to keep
+                        // all buffered beep transitions intact instead of wiping/cutting off the beep!
+                        currentSample = (goalSample - (QUEUE_LEAD_SAMPLES / 2L)).coerceAtMost(currentSample)
                     }
                 }
 

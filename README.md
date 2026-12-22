@@ -15,7 +15,7 @@ A native Android and Wear OS port of [azya52/BrickEmuPy](https://github.com/azya
 - **Real-Time Home Screen Widgets with Live Audio**: Pin any loaded ROM directly to your Android home screen with real-time LCD updates and live 44.1 kHz piezo sound (auto-pauses when the screen turns off or the main app is open). Choose between:
   - **Frameless SVG Controls Mode**: Floats the transparent handheld directly on your wallpaper with zero frame or separate button bar—tap the drawn SVG buttons directly, and tap the LCD screen to open the full app.
   - **Framed Mode**: Includes a live mute/unmute toggle, quick bottom buttons, and optional Full-Screen LCD mode.
-- **Integrated Wear OS Companion App**: Play directly on your Wear OS watch (`armeabi-v7a` & `arm64-v8a`) with a built-in **3-step Wireless ADB Direct Installer** right inside the phone app, fast local watch internal storage execution, and bidirectional ROM + live CPU/EEPROM state + LCD palette sync.
+- **Integrated Wear OS Companion App (Real-Time Live Mirror + Offline Mode)**: Play on your Wear OS watch (`armeabi-v7a` & `arm64-v8a`) with a built-in **3-step Wireless ADB Direct Installer** right inside the phone app. **Live Phone Mirror** streams real-time 256-byte LCD VRAM frames and instant watch button controls directly to/from your phone (giving zero-lag 4.00 MHz SPLB32 Uratama/Connection V3 play and 100% live Phone ↔ Watch state sync), while **Standalone Watch Mode** runs local ROMs offline from watch flash with state sync back to your phone.
 - **Full-Screen LCD Mode (Phone & Wear OS)**: Expand the LCD display edge-to-edge to fill the screen width instead of keeping it inside the plastic handheld shell.
 - **Android System Clock & Date Sync**: Automatically keeps supported virtual pet and watch clocks/dates aligned with your Android system clock on launch, resume, and during play.
 - **Selectable LCD Pixel Colors & Optics**: 9 curated presets (*Classic Ink*, *DMG Olive*, *Indiglo Cyan*, *Amber Backlight*, *Material You*, etc.) plus a full HSV color mixer for active pixels, backlight/reflector tint, ghost segments, and drop shadows.
@@ -27,8 +27,8 @@ A native Android and Wear OS port of [azya52/BrickEmuPy](https://github.com/azya
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[BrickEmuPy-Android-v1.3.0-signed.apk](https://github.com/chrispilot2293/BrickEmuPy/raw/apk-releases/BrickEmuPy-Android-v1.3.0-signed.apk)** *(includes the embedded Wear OS companion app)*
-   - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/BrickEmuPy/raw/apk-releases/SHA256SUMS.txt)**
+   - **[BrickEmuPy-Android-v1.4.0-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/BrickEmuPy-Android-v1.4.0-signed.apk)** *(includes the embedded Wear OS companion app)*
+   - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
 4. Open **BrickEmuPy** — bundled Brick Games and freeware handhelds work immediately out of the box.
@@ -40,9 +40,9 @@ Because BrickEmuPy is distributed directly as an APK rather than through Google 
    - Connect your watch and phone to the same Wi-Fi network.
    - On your watch, unlock **Developer options** (*Settings → About watch → Software info → tap Build number 7 times*), then enable **ADB debugging** and **Wireless debugging**.
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch BrickEmuPy directly on your watch.
-3. Once installed, tap **Push ROM & State to Watch Storage** (or enable **Auto-Push ROM & State to Watch Storage**) to copy ROMs, SVGs, saves, and live state straight into your watch's local internal storage for smooth, lag-free play.
+3. By default, the watch launches in **Live Phone Mirror** mode for zero-lag real-time synced play (including 4 MHz SPLB32 Tamagotchis!), or you can switch to **Standalone Watch** mode in the watch menu to play synced ROMs offline from local watch storage.
 
-*(Prefer manual sideloading? You can also download the standalone **[BrickEmuPy-WearOS-v1.3.0-signed.apk](https://github.com/chrispilot2293/BrickEmuPy/raw/apk-releases/BrickEmuPy-WearOS-v1.3.0-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[BrickEmuPy-WearOS-v1.4.0-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/BrickEmuPy-WearOS-v1.4.0-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.

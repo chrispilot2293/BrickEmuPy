@@ -41,8 +41,15 @@ object WearSyncBus {
     private val _bundleReceived = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val bundleReceived: SharedFlow<String> = _bundleReceived.asSharedFlow()
 
+    private val _liveVramReceived = MutableSharedFlow<ByteArray>(extraBufferCapacity = 8)
+    val liveVramReceived: SharedFlow<ByteArray> = _liveVramReceived.asSharedFlow()
+
     fun notifyBundleReceived(gameId: String) {
         _bundleReceived.tryEmit(gameId)
+    }
+
+    fun notifyLiveVram(vram: ByteArray) {
+        _liveVramReceived.tryEmit(vram)
     }
 }
 
@@ -58,6 +65,10 @@ class WearSyncedStore(private val context: Context) {
     var fullScreenLcdMode: Boolean
         get() = prefs.getBoolean("full_screen_lcd", true) // Default full-width LCD on watches!
         set(value) = prefs.edit().putBoolean("full_screen_lcd", value).apply()
+
+    var liveMirrorMode: Boolean
+        get() = prefs.getBoolean("live_mirror_mode", true) // Default real-time Phone Mirror when phone is connected!
+        set(value) = prefs.edit().putBoolean("live_mirror_mode", value).apply()
 
     var audioMuted: Boolean
         get() = prefs.getBoolean("audio_muted", false)

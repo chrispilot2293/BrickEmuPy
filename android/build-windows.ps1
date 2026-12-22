@@ -7,8 +7,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoUrl = "https://github.com/chrispilot2293/BrickEmuPy.git",
-    [string]$Branch = "android-port",
+    [string]$RepoUrl = "https://github.com/chrispilot2293/BrickEmuPy-Android.git",
+    [string]$Branch = "main",
     [string]$InstallDir = "$PSScriptRoot\..",
     [string]$KeystorePassword = "brickemupy2026",
     [string]$KeyAlias = "brickemupy"

@@ -78,6 +78,12 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- Real-Time Phone -> Wear OS Remote Display & Control Mirror Service -->
+        <service
+            android:name=".wearsync.PhoneWearMirrorService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <!-- Wearable Data Layer listener receiving state updates & sync requests from paired Wear OS watches -->
         <service
             android:name=".wearsync.PhoneWearListenerService"

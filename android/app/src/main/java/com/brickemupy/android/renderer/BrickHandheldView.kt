@@ -262,12 +262,17 @@ class BrickHandheldView(context: Context) : View(context) {
             }
         }
 
-        // 2. Cached static Ghost Segments layer (1 bitmap blit instead of 200+ vector path draws!)
+        // 2. Cached static Ghost Segments layer cropped to lcdDisplayBounds (crisp on both Phone & Wear OS!)
         val ghostAlpha = (style.ghostOpacity * 255f).roundToInt().coerceIn(0, 120)
         if (ghostAlpha > 0) {
-            val ghostBmp = s.getGhostBitmap(bmpTargetWidth, ghostColor, ghostAlpha)
+            val ghostTargetW = if (fullScreenLcdMode) {
+                width.coerceIn(360, 1024)
+            } else {
+                bmpTargetWidth.coerceIn(360, 1024)
+            }
+            val ghostBmp = s.getGhostBitmap(ghostTargetW, ghostColor, ghostAlpha)
             if (ghostBmp != null && !ghostBmp.isRecycled) {
-                canvas.drawBitmap(ghostBmp, null, dstRect, bitmapPaint)
+                canvas.drawBitmap(ghostBmp, null, s.lcdDisplayBounds, bitmapPaint)
             }
         }
 

@@ -21,8 +21,9 @@ import java.util.zip.ZipInputStream
 
 /**
  * Phone-side WearableListenerService that:
- * 1. Receives updated CPU/RAM state + EEPROM synced back from the Wear OS watch
- * 2. Responds to watch pull requests (/brickemupy/cmd/request_sync) by streaming the active ROM & state
+ * 1. Receives updated CPU/RAM state + EEPROM synced back from standalone Wear OS watch sessions
+ * 2. Handles real-time Live Mirror start/stop and instant remote button inputs from the watch
+ * 3. Responds to watch ROM pull requests (/brickemupy/cmd/request_sync)
  */
 class PhoneWearListenerService : WearableListenerService() {
 
@@ -42,24 +43,52 @@ class PhoneWearListenerService : WearableListenerService() {
     }
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
-        if (messageEvent.path == WearSyncManager.PATH_REQUEST_SYNC) {
-            val nodeId = messageEvent.sourceNodeId
-            PhoneWearSyncBus.notifySyncRequested(nodeId)
-            scope.launch {
-                runCatching {
-                    val prefs = SettingsStore(applicationContext).stateFlow.first()
-                    val repo = GameRepository(applicationContext)
-                    val catalog = repo.loadCatalog(prefs)
-                    val entry = catalog.firstOrNull { it.id == prefs.lastGameId && it.isPlayable }
-                        ?: catalog.firstOrNull { it.isPlayable }
-                        ?: return@launch
-                    WearSyncManager(applicationContext).syncGameToWatches(
-                        entry = entry,
-                        prefs = prefs,
-                        repo = repo,
-                        liveStateBytes = repo.loadStateBytes(entry.id),
-                        targetNodeId = nodeId
-                    )
+        val nodeId = messageEvent.sourceNodeId
+        when (messageEvent.path) {
+            WearSyncManager.PATH_MIRROR_START -> {
+                PhoneWearMirrorHub.addMirrorWatch(nodeId)
+                PhoneWearSyncBus.notifyMirrorStarted(nodeId)
+                if (!PhoneWearMirrorHub.isMainAppForeground()) {
+                    PhoneWearMirrorService.startForWatch(applicationContext, nodeId)
+                }
+            }
+
+            WearSyncManager.PATH_MIRROR_STOP -> {
+                PhoneWearMirrorHub.removeMirrorWatch(nodeId)
+                if (!PhoneWearMirrorHub.hasMirrorWatches()) {
+                    PhoneWearMirrorService.stopMirror(applicationContext)
+                }
+            }
+
+            WearSyncManager.PATH_REMOTE_INPUT -> {
+                val cmd = messageEvent.data.toString(Charsets.UTF_8)
+                PhoneWearMirrorHub.addMirrorWatch(nodeId)
+                val handled = PhoneWearMirrorHub.dispatchRemoteInput(cmd)
+                if (!handled && !PhoneWearMirrorHub.isMainAppForeground()) {
+                    PhoneWearMirrorService.startForWatch(applicationContext, nodeId)
+                }
+            }
+
+            WearSyncManager.PATH_REQUEST_SYNC -> {
+                PhoneWearSyncBus.notifySyncRequested(nodeId)
+                if (!PhoneWearMirrorHub.isMainAppForeground()) {
+                    scope.launch {
+                        runCatching {
+                            val prefs = SettingsStore(applicationContext).stateFlow.first()
+                            val repo = GameRepository(applicationContext)
+                            val catalog = repo.loadCatalog(prefs)
+                            val entry = catalog.firstOrNull { it.id == prefs.lastGameId && it.isPlayable }
+                                ?: catalog.firstOrNull { it.isPlayable }
+                                ?: return@launch
+                            WearSyncManager(applicationContext).syncGameToWatches(
+                                entry = entry,
+                                prefs = prefs,
+                                repo = repo,
+                                liveStateBytes = repo.loadStateBytes(entry.id),
+                                targetNodeId = nodeId
+                            )
+                        }
+                    }
                 }
             }
         }

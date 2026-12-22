@@ -92,6 +92,9 @@ class SPLB32():
         self._interconnect.register_pin_device(self)
 
         self._ROM = ROM(mask['rom_path'])
+        self._rom_buf = self._ROM._ROM
+        self._rom_size = self._ROM._rom_size
+        self._rom_mask = (self._rom_size - 1) if (self._rom_size > 0 and (self._rom_size & (self._rom_size - 1)) == 0) else 0
 
         self._instr_counter = 0
 
@@ -109,6 +112,7 @@ class SPLB32():
 
         self._clock = clock
         self._sub_clock_div = clock / SUB_CLOCK
+        self._t1khz_step = self._sub_clock_div * (SUB_CLOCK // 1024)
 
         self._sound = SPLB32sound(interconnect)
         
@@ -607,10 +611,10 @@ class SPLB32():
     def get_VRAM(self):
         if (self._CLK32768_ENABLE):
             if ((self._LCD_CTRL1 & SFR_LCD_CTRL1_STATE) == SFR_LCD_CTRL1_ENBL):
-                return tuple(self._DPRAM)
+                return bytes(self._DPRAM)
             elif (self._LCD_CTRL1 & SFR_LCD_CTRL1_ALL_ON):
-                return tuple([0xFF] * DPRAM_SIZE)
-        return tuple([0x00] * DPRAM_SIZE)
+                return b"\xFF" * DPRAM_SIZE
+        return b"\x00" * DPRAM_SIZE
 
     def get_ROM(self):
         return self._ROM
@@ -664,86 +668,109 @@ class SPLB32():
                 self._PC = self._addr_nmi
 
     def _timers_clock(self, exec_cycles):
-        if (self._TIMER_CTRL & SFR_TIMER_CTRL_TM0_MASK):
-            self._TM0_counter -= exec_cycles
-            while (self._TM0_counter <= 0):
-                if (self._TIMER_CTRL & SFR_TIMER_CTRL_TM0_MASK == SFR_TIMER_CTRL_TM0_SYS):
-                    self._TM0_counter = 1
-                    self._TM0 += exec_cycles
-                elif (self._TIMER_CTRL & SFR_TIMER_CTRL_TM0_MASK == SFR_TIMER_CTRL_TM0_32K):
-                    self._TM0_counter += self._sub_clock_div
-                    self._TM0 += 1
-                else:
-                    #to-do SFR_TIMER_CTRL_TM0_EXT
-                    pass
+        tctrl = self._TIMER_CTRL
+        tm0_mode = tctrl & SFR_TIMER_CTRL_TM0_MASK
+        if tm0_mode:
+            cnt = self._TM0_counter - exec_cycles
+            if cnt <= 0:
+                tm0 = self._TM0
+                if tm0_mode == SFR_TIMER_CTRL_TM0_SYS:
+                    cnt = 1
+                    tm0 += exec_cycles
+                elif tm0_mode == SFR_TIMER_CTRL_TM0_32K:
+                    step = self._sub_clock_div
+                    while cnt <= 0:
+                        cnt += step
+                        tm0 += 1
+                if tm0 > 0xFFFF:
+                    reload_span = 0x10000 - self._TM0_RELOAD
+                    ch0_en = (self._AUDIO_CH0_CTRL & SFR_AUDIO_CTRL_TM0_OVFLW) and (self._AUDIO_CH0_CTRL & SFR_AUDIO_CTRL_TONE_MODE)
+                    ch1_en = (self._AUDIO_CH1_CTRL & SFR_AUDIO_CTRL_TM0_OVFLW) and (self._AUDIO_CH1_CTRL & SFR_AUDIO_CTRL_TONE_MODE)
+                    while tm0 > 0xFFFF:
+                        tm0 -= reload_span
+                        self._IREQ |= SFR_INT_CTRL_TIMER0
+                        self._WAKEUPREQ |= SFR_WAKEUP_CTRL_TIMER0
+                        if ch0_en:
+                            self._sound.toggle(0)
+                        if ch1_en:
+                            self._sound.toggle(1)
+                self._TM0 = tm0
+            self._TM0_counter = cnt
 
-                while (self._TM0 > 0xFFFF):
-                    self._TM0 -= 0x10000 - self._TM0_RELOAD
-                    self._IREQ |= SFR_INT_CTRL_TIMER0
-                    self._WAKEUPREQ |= SFR_WAKEUP_CTRL_TIMER0
-                        
-                    if (self._AUDIO_CH0_CTRL & SFR_AUDIO_CTRL_TM0_OVFLW and self._AUDIO_CH0_CTRL & SFR_AUDIO_CTRL_TONE_MODE):
-                        self._sound.toggle(0)
-                    if (self._AUDIO_CH1_CTRL & SFR_AUDIO_CTRL_TM0_OVFLW and self._AUDIO_CH1_CTRL & SFR_AUDIO_CTRL_TONE_MODE):
-                        self._sound.toggle(1)
+        tm1_mode = tctrl & SFR_TIMER_CTRL_TM1_MASK
+        if tm1_mode:
+            cnt = self._TM1_counter - exec_cycles
+            if cnt <= 0:
+                tm1 = self._TM1
+                if tm1_mode == SFR_TIMER_CTRL_TM1_SYS:
+                    cnt = 1
+                    tm1 += exec_cycles
+                elif tm1_mode == SFR_TIMER_CTRL_TM1_32K:
+                    step = self._sub_clock_div
+                    while cnt <= 0:
+                        cnt += step
+                        tm1 += 1
+                if tm1 > 0xFFFF:
+                    reload_span = 0x10000 - self._TM1_RELOAD
+                    nmi_en = self._NMI_CTRL & SFR_NMI_CTRL_TIMER1
+                    ch0_en = (self._AUDIO_CH0_CTRL & SFR_AUDIO_CTRL_TM1_OVFLW) and (self._AUDIO_CH0_CTRL & SFR_AUDIO_CTRL_TONE_MODE)
+                    ch1_en = (self._AUDIO_CH1_CTRL & SFR_AUDIO_CTRL_TM1_OVFLW) and (self._AUDIO_CH1_CTRL & SFR_AUDIO_CTRL_TONE_MODE)
+                    while tm1 > 0xFFFF:
+                        tm1 -= reload_span
+                        self._IREQ |= SFR_INT_CTRL_TIMER1
+                        self._WAKEUPREQ |= SFR_WAKEUP_CTRL_TIMER1
+                        self._NMIREQ |= SFR_NMI_CTRL_TIMER1
+                        if nmi_en:
+                            self._NMI()
+                        if ch0_en:
+                            self._sound.toggle(0)
+                        if ch1_en:
+                            self._sound.toggle(1)
+                self._TM1 = tm1
+            self._TM1_counter = cnt
 
-        if (self._TIMER_CTRL & SFR_TIMER_CTRL_TM1_MASK):
-            self._TM1_counter -= exec_cycles
-            while (self._TM1_counter <= 0):
-                if (self._TIMER_CTRL & SFR_TIMER_CTRL_TM1_MASK == SFR_TIMER_CTRL_TM1_SYS):
-                    self._TM1_counter = 1
-                    self._TM1 += exec_cycles
-                elif (self._TIMER_CTRL & SFR_TIMER_CTRL_TM1_MASK == SFR_TIMER_CTRL_TM1_32K):
-                    self._TM1_counter += self._sub_clock_div
-                    self._TM1 += 1
-                else:
-                    #to-do SFR_TIMER_CTRL_TM1_TM0
-                    pass
+        t1k_cnt = self._T1KHZ_counter - exec_cycles
+        if t1k_cnt <= 0:
+            t1k_step = self._t1khz_step
+            t1k = self._T1KHZ
+            tb = self._TIME_BASE
+            h_mask = SFR_TIMEBASE_H_TBL[tb & SFR_TIMEBASE_H_MASK]
+            l_mask = SFR_TIMEBASE_L_TBL[(tb & SFR_TIMEBASE_L_MASK) >> SFR_TIMEBASE_L_SHIFT]
+            while t1k_cnt <= 0:
+                t1k_cnt += t1k_step
+                t1k = (t1k + 1) & 0xFFFF
+                if not (t1k & h_mask):
+                    self._IREQ |= SFR_INT_CTRL_TIME_BASEH
+                    self._WAKEUPREQ |= SFR_WAKEUP_CTRL_TIME_BASEH
+                if not (t1k & l_mask):
+                    self._IREQ |= SFR_INT_CTRL_TIME_BASEL
+                    self._WAKEUPREQ |= SFR_WAKEUP_CTRL_TIME_BASEL
+            self._T1KHZ = t1k
+        self._T1KHZ_counter = t1k_cnt
 
-                while (self._TM1 > 0xFFFF):
-                    self._TM1 -= 0x10000 - self._TM1_RELOAD
-                    self._IREQ |= SFR_INT_CTRL_TIMER1
-                    self._WAKEUPREQ |= SFR_WAKEUP_CTRL_TIMER1
-
-                    self._NMIREQ |= SFR_NMI_CTRL_TIMER1
-                    if (self._NMI_CTRL & SFR_NMI_CTRL_TIMER1):
-                        self._NMI()
-
-                    if ((self._AUDIO_CH0_CTRL & SFR_AUDIO_CTRL_TM1_OVFLW) and (self._AUDIO_CH0_CTRL & SFR_AUDIO_CTRL_TONE_MODE)):
-                        self._sound.toggle(0)
-                    if ((self._AUDIO_CH1_CTRL & SFR_AUDIO_CTRL_TM1_OVFLW) and (self._AUDIO_CH1_CTRL & SFR_AUDIO_CTRL_TONE_MODE)):
-                        self._sound.toggle(1)
-
-        self._T1KHZ_counter -= exec_cycles
-        while (self._T1KHZ_counter <= 0):
-            self._T1KHZ_counter += self._sub_clock_div * (SUB_CLOCK // 1024)
-            self._T1KHZ = (self._T1KHZ + 1) & 0xFFFF
-            
-            time_base_h = self._TIME_BASE & SFR_TIMEBASE_H_MASK            
-            if (not(self._T1KHZ & SFR_TIMEBASE_H_TBL[time_base_h])):
-                self._IREQ |= SFR_INT_CTRL_TIME_BASEH
-                self._WAKEUPREQ |= SFR_WAKEUP_CTRL_TIME_BASEH
-            
-            time_base_l = (self._TIME_BASE & SFR_TIMEBASE_L_MASK) >> SFR_TIMEBASE_L_SHIFT
-            if (not(self._T1KHZ & SFR_TIMEBASE_L_TBL[time_base_l])):
-                self._IREQ |= SFR_INT_CTRL_TIME_BASEL
-                self._WAKEUPREQ |= SFR_WAKEUP_CTRL_TIME_BASEL
-                
     def clock(self):
-        if (self._CPU_ENBL):
-            opcode = self._read_mem(self._PC)
-            self._PC = (self._PC + 1) & 0xFFFF
+        if self._CPU_ENBL:
+            pc = self._PC
+            if pc >= ROM_BANK_0_OFFSET:
+                idx = pc & 0x7FFF
+                opcode = self._rom_buf[idx & self._rom_mask] if self._rom_mask else self._rom_buf[idx % self._rom_size]
+            elif pc >= ROM_BANK_LH_OFFSET:
+                idx = (pc & 0x7FFF) | self._ROM_BANK
+                opcode = self._rom_buf[idx & self._rom_mask] if self._rom_mask else self._rom_buf[idx % self._rom_size]
+            else:
+                opcode = self._read_mem(pc)
+            self._PC = (pc + 1) & 0xFFFF
             exec_cycles = self._execute[opcode](self) << self._CPU_DIV
             self._instr_counter += 1
             self._timers_clock(exec_cycles)
-            if ((not self._IF) and (self._IREQ & self._INT_CTRL)):
+            if (not self._IF) and (self._IREQ & self._INT_CTRL):
                 self._IRQ()
         else:
             exec_cycles = self._sub_clock_div
-            if (self._WAKEUP_CTRL & self._WAKEUPREQ):
+            if self._WAKEUP_CTRL & self._WAKEUPREQ:
                 self._CPU_ENBL = 1
                 self._CPU_DIV = SFR_CPU_CTRL_DEFAULT
-            if (self._CLK32768_ENABLE):
+            if self._CLK32768_ENABLE:
                 self._timers_clock(exec_cycles)
 
         return exec_cycles
@@ -959,17 +986,19 @@ class SPLB32():
                 io[1](self, value)
 
     def _read_mem(self, addr):
-        if (addr >= ROM_BANK_0_OFFSET):
-            return self._ROM.get_byte(addr & 0x7FFF)
-        elif (addr >= ROM_BANK_LH_OFFSET):
-            return self._ROM.get_byte((addr & 0x7FFF) | self._ROM_BANK)
-        elif (addr >= DPRAM_OFFSET):
+        if addr >= ROM_BANK_0_OFFSET:
+            idx = addr & 0x7FFF
+            return self._rom_buf[idx & self._rom_mask] if self._rom_mask else self._rom_buf[idx % self._rom_size]
+        elif addr >= ROM_BANK_LH_OFFSET:
+            idx = (addr & 0x7FFF) | self._ROM_BANK
+            return self._rom_buf[idx & self._rom_mask] if self._rom_mask else self._rom_buf[idx % self._rom_size]
+        elif addr >= DPRAM_OFFSET:
             return self._DPRAM[addr - DPRAM_OFFSET]
-        elif ((addr >= CPU_RAM_OFFSET) and (addr < RAM_SIZE + CPU_RAM_OFFSET)):
+        elif CPU_RAM_OFFSET <= addr < RAM_SIZE + CPU_RAM_OFFSET:
             return self._RAM[addr - CPU_RAM_OFFSET]
         else:
             io = self._sfr_tbl.get(addr)
-            if (io != None):
+            if io is not None:
                 return io[0](self)
             return 0
     

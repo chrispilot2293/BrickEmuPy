@@ -67,19 +67,25 @@ class BrickSvgScene(
     private var cachedGhostKey: String? = null
     private val cachedOutputBitmaps = mutableMapOf<String, Bitmap>()
 
-    fun getGhostBitmap(targetWidth: Int, ghostColor: Int, ghostAlpha: Int): Bitmap? {
-        if (ghostAlpha <= 0 || viewBoxWidth <= 0f || viewBoxHeight <= 0f) return null
-        val safeW = targetWidth.coerceIn(240, 1400)
+    fun getGhostBitmap(targetLcdWidth: Int, ghostColor: Int, ghostAlpha: Int): Bitmap? {
+        val lcd = lcdDisplayBounds
+        val lcdW = lcd.width()
+        val lcdH = lcd.height()
+        if (ghostAlpha <= 0 || lcdW <= 0f || lcdH <= 0f) return null
+        val safeW = targetLcdWidth.coerceIn(320, 1024)
         val key = "${safeW}_${ghostColor}_${ghostAlpha}"
         cachedGhostBitmap?.let {
             if (cachedGhostKey == key && !it.isRecycled) return it
         }
-        val safeH = ((safeW * (viewBoxHeight / viewBoxWidth)).toInt()).coerceIn(240, 2048)
+        val aspect = lcdH / lcdW
+        val safeH = (safeW * aspect).toInt().coerceIn(200, 1400)
         val bmp = runCatching { Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888) }.getOrNull()
             ?: return null
         val c = Canvas(bmp)
-        val scale = safeW.toFloat() / viewBoxWidth
-        c.scale(scale, scale)
+        val scaleX = safeW.toFloat() / lcdW
+        val scaleY = safeH.toFloat() / lcdH
+        c.scale(scaleX, scaleY)
+        c.translate(-lcd.left, -lcd.top)
         val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.FILL
             this.color = (ghostColor and 0x00FFFFFF) or (ghostAlpha shl 24)
@@ -240,11 +246,11 @@ class BrickSvgScene(
         val activeAlpha = (style.pixelContrast.coerceIn(0.4f, 1.0f) * 255f).toInt().coerceIn(0, 255)
         val shadowAlpha = (style.shadowOpacity * 255f).toInt().coerceIn(0, 255)
 
-        // Cached static ghost layer (1 bitmap blit)
+        // Cached static ghost layer cropped to lcdDisplayBounds (1 crisp bitmap blit)
         if (ghostAlpha > 0) {
-            val ghostBmp = getGhostBitmap(safeW, ghostColor, ghostAlpha)
+            val ghostBmp = getGhostBitmap(safeW.coerceIn(360, 720), ghostColor, ghostAlpha)
             if (ghostBmp != null && !ghostBmp.isRecycled) {
-                canvas.drawBitmap(ghostBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
+                canvas.drawBitmap(ghostBmp, null, lcdDisplayBounds, bmpPaint)
             }
         }
 
@@ -380,6 +386,15 @@ class BrickSvgScene(
             val factory = XmlPullParserFactory.newInstance().apply {
                 isNamespaceAware = false
             }
+
+            // Fast pre-pass: if the SVG uses <use xlink:href="#..."> (e.g. Tamagotchi Uratama buttons &
+            // reflector/segments referencing <defs> shapes at the bottom of the file), index all ID'd shapes first.
+            val defShapesById = if (xml.contains("<use")) {
+                collectShapesById(factory, xml)
+            } else {
+                emptyMap()
+            }
+
             val parser = factory.newPullParser()
             parser.setInput(StringReader(xml))
 
@@ -508,45 +523,73 @@ class BrickSvgScene(
 
                         // Extract geometric primitives if inside a segment, button, or reflector
                         val needsGeometry = (activeSegmentDepth != -1) || (activeButtonDepth != -1) || (activeReflectorDepth != -1)
-                        if (needsGeometry && tagName in SHAPE_TAGS) {
-                            val path = buildShapePath(tagName, attrs, localMat)
-                            if (path != null) {
+                        if (needsGeometry && (tagName in SHAPE_TAGS || tagName == "use")) {
+                            val resolvedPath: Path?
+                            val effectiveAttrs: Map<String, String>
+                            if (tagName == "use") {
+                                val refId = (attrs["xlink:href"] ?: attrs["href"])?.removePrefix("#")
+                                val target = if (refId != null) defShapesById[refId] else null
+                                if (target != null) {
+                                    val useMat = Matrix(localMat)
+                                    val ux = attrs["x"]?.toFloatOrNull() ?: 0f
+                                    val uy = attrs["y"]?.toFloatOrNull() ?: 0f
+                                    if (ux != 0f || uy != 0f) {
+                                        useMat.preTranslate(ux, uy)
+                                    }
+                                    target.second["transform"]?.let { t ->
+                                        useMat.preConcat(parseTransform(t))
+                                    }
+                                    resolvedPath = buildShapePath(target.first, target.second, useMat)
+                                    // Merge target attributes with <use> overrides (fill/stroke)
+                                    val merged = LinkedHashMap<String, String>(target.second)
+                                    merged.putAll(attrs)
+                                    effectiveAttrs = merged
+                                } else {
+                                    resolvedPath = null
+                                    effectiveAttrs = attrs
+                                }
+                            } else {
+                                resolvedPath = buildShapePath(tagName, attrs, localMat)
+                                effectiveAttrs = attrs
+                            }
+
+                            if (resolvedPath != null) {
                                 if (activeReflectorDepth != -1) {
                                     val r = RectF()
-                                    path.computeBounds(r, true)
+                                    resolvedPath.computeBounds(r, true)
                                     if (!r.isEmpty) {
                                         if (reflectorBounds.isEmpty) reflectorBounds.set(r) else reflectorBounds.union(r)
                                     }
                                 }
                                 if (activeSegmentDepth != -1) {
                                     val sr = RectF()
-                                    path.computeBounds(sr, true)
+                                    resolvedPath.computeBounds(sr, true)
                                     if (!sr.isEmpty) {
                                         if (allSegmentsBounds.isEmpty) allSegmentsBounds.set(sr) else allSegmentsBounds.union(sr)
                                     }
-                                    val strokeAttr = attrs["stroke"]
+                                    val strokeAttr = effectiveAttrs["stroke"]
                                     val hasStroke = !strokeAttr.isNullOrBlank() && strokeAttr != "none"
-                                    val fillAttr = attrs["fill"]
+                                    val fillAttr = effectiveAttrs["fill"]
                                     val hasFill = when {
                                         fillAttr == "none" -> false
                                         !fillAttr.isNullOrBlank() -> true
                                         hasStroke -> false
                                         else -> true
                                     }
-                                    val strokeWidth = attrs["stroke-width"]?.toFloatOrNull() ?: 1.5f
-                                    val cap = when (attrs["stroke-linecap"]) {
+                                    val strokeWidth = effectiveAttrs["stroke-width"]?.toFloatOrNull() ?: 1.5f
+                                    val cap = when (effectiveAttrs["stroke-linecap"]) {
                                         "round" -> Paint.Cap.ROUND
                                         "square" -> Paint.Cap.SQUARE
                                         else -> Paint.Cap.BUTT
                                     }
-                                    val join = when (attrs["stroke-linejoin"]) {
+                                    val join = when (effectiveAttrs["stroke-linejoin"]) {
                                         "round" -> Paint.Join.ROUND
                                         "bevel" -> Paint.Join.BEVEL
                                         else -> Paint.Join.MITER
                                     }
                                     activeSegmentPrimitives.add(
                                         SegmentPrimitive(
-                                            path = path,
+                                            path = resolvedPath,
                                             hasFill = hasFill,
                                             hasStroke = hasStroke,
                                             strokeWidth = strokeWidth,
@@ -557,7 +600,7 @@ class BrickSvgScene(
                                 }
                                 if (activeButtonDepth != -1 && activeButtonId != null) {
                                     val r = RectF()
-                                    path.computeBounds(r, true)
+                                    resolvedPath.computeBounds(r, true)
                                     if (!r.isEmpty) {
                                         val existing = buttonRects[activeButtonId!!]
                                         if (existing == null) {
@@ -708,6 +751,35 @@ class BrickSvgScene(
                 lcdDisplayBounds = lcdBounds,
                 authenticReflectorColor = authenticReflectorColor
             )
+        }
+
+        private fun collectShapesById(
+            factory: XmlPullParserFactory,
+            xml: String
+        ): Map<String, Pair<String, Map<String, String>>> {
+            val out = HashMap<String, Pair<String, Map<String, String>>>(64)
+            runCatching {
+                val p = factory.newPullParser()
+                p.setInput(StringReader(xml))
+                var ev = p.eventType
+                while (ev != XmlPullParser.END_DOCUMENT) {
+                    if (ev == XmlPullParser.START_TAG) {
+                        val tag = p.name
+                        if (tag in SHAPE_TAGS) {
+                            val id = p.getAttributeValue(null, "id")
+                            if (!id.isNullOrBlank()) {
+                                val a = LinkedHashMap<String, String>(p.attributeCount)
+                                for (i in 0 until p.attributeCount) {
+                                    a[p.getAttributeName(i)] = p.getAttributeValue(i)
+                                }
+                                out[id] = tag to a
+                            }
+                        }
+                    }
+                    ev = p.next()
+                }
+            }
+            return out
         }
 
         private val SHAPE_TAGS = setOf("path", "rect", "circle", "ellipse", "polygon", "polyline", "line")

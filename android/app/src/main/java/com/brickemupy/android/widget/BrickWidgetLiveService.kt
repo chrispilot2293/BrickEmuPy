@@ -344,7 +344,10 @@ class BrickWidgetLiveService : Service() {
             existing.config == effectiveCfg
         ) {
             existing.lcdStyle = prefs.lcdStyle
-            val (bw, bh) = BrickWidgetProvider.computeBitmapSize(applicationContext, AppWidgetManager.getInstance(applicationContext), appWidgetId, effectiveCfg.framelessSvgButtons)
+            val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(
+                existing.scene,
+                effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons
+            )
             existing.bmpW = bw
             existing.bmpH = bh
             BrickWidgetProvider.pushFullWidgetLayout(
@@ -363,11 +366,9 @@ class BrickWidgetLiveService : Service() {
 
         val prepared = runCatching { repo.prepareSession(targetGame, prefs) }.getOrNull() ?: return
         val mgr = AppWidgetManager.getInstance(applicationContext)
-        val (bw, bh) = BrickWidgetProvider.computeBitmapSize(
-            applicationContext,
-            mgr,
-            appWidgetId,
-            effectiveCfg.framelessSvgButtons
+        val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(
+            prepared.svgScene,
+            effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons
         )
         val savedState = repo.loadStateBytes(targetGame.id)
         val initialVram = repo.loadVramSnapshot(targetGame.id)
