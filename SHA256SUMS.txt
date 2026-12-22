@@ -1,3 +1,6 @@
 804664555f5cca9ebe006915256332e6e548c94c9d70f763a187c5ab9cbbf927  BrickEmuPy-Android-v1.5.1-signed.apk
-c3b679a09fd8bab88e5afdb8326c47410d37d5211fe386112d0636c5a9fff1a7  BrickEmuPy-WearOS-v1.5.1-signed.apk
+c55b31f69abda628bdbed84941a02106debd5a5fc3ae138547f75a876167912d  BrickEmuPy-Android-v1.6.0-signed.apk
 625b5f5b6e322a12e142a84836f3b6a79ba5a7181c3ec7d04ac173f78dcf3fc7  BrickEmuPy-WatchFace-v1.5.1-signed.apk
+6aef929ca407c196b27c24ac1ccdc6b45f01b4f9dedf285656711594efdf7a83  BrickEmuPy-WatchFace-v1.6.0-signed.apk
+c3b679a09fd8bab88e5afdb8326c47410d37d5211fe386112d0636c5a9fff1a7  BrickEmuPy-WearOS-v1.5.1-signed.apk
+7cd129b12eeff4d6a20ee0a2ac62eb6f193d8133aab1a700d3e6c7bc868fe83a  BrickEmuPy-WearOS-v1.6.0-signed.apk
