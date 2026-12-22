@@ -19,11 +19,13 @@ import com.brickemupy.android.data.GameRepository
 import com.brickemupy.android.data.SettingsStore
 import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.emulation.EmulatorCallbacks
+import com.brickemupy.android.widget.BrickWidgetLiveService
 import com.brickemupy.android.widget.BrickWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -31,7 +33,7 @@ import kotlinx.coroutines.launch
  * Lightweight Phone Foreground Service that runs the active handheld natively on the phone's fast
  * CPU when the user opens BrickEmuPy on their Wear OS watch while the phone app is closed/in-pocket,
  * streaming 256-byte live VRAM frames at ~18 FPS, live Watch Speaker audio, and accepting instant
- * remote button presses.
+ * remote button presses & simultaneous button combos.
  */
 class PhoneWearMirrorService : Service() {
 
@@ -89,6 +91,24 @@ class PhoneWearMirrorService : Service() {
             when {
                 cmd.startsWith("P:") -> bridge.pressButton(cmd.removePrefix("P:"))
                 cmd.startsWith("R:") -> bridge.releaseButton(cmd.removePrefix("R:"))
+                cmd.startsWith("PULSE:") -> {
+                    val btn = cmd.removePrefix("PULSE:")
+                    scope.launch {
+                        bridge.pressButton(btn)
+                        delay(130L)
+                        bridge.releaseButton(btn)
+                    }
+                }
+                cmd.startsWith("COMBO:") -> {
+                    val btns = cmd.removePrefix("COMBO:").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    if (btns.isNotEmpty()) {
+                        scope.launch {
+                            btns.forEach { bridge.pressButton(it) }
+                            delay(165L)
+                            btns.forEach { bridge.releaseButton(it) }
+                        }
+                    }
+                }
                 cmd == "RESET" -> {
                     bridge.reset()
                     PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
@@ -117,6 +137,8 @@ class PhoneWearMirrorService : Service() {
                     persistAndStop()
                     return START_NOT_STICKY
                 }
+                // Yield BrickWidgetLiveService's local Python threads so there is ZERO GIL contention!
+                BrickWidgetLiveService.setWearMirrorActive(applicationContext, true)
                 scope.launch {
                     ensureRunningAndSyncBundle(nodeId)
                 }
@@ -149,7 +171,7 @@ class PhoneWearMirrorService : Service() {
                     override fun onReady() {}
                     override fun onVram(vram: ByteArray) {
                         latestVram = vram
-                        PhoneWearMirrorHub.broadcastVram(applicationContext, vram)
+                        PhoneWearMirrorHub.broadcastVram(applicationContext, vram, gameId = entry.id)
                     }
                     override fun onAudioBatch(packedEvents: ByteArray) {
                         // Stream audio exclusively to the watch speaker — keep pocket phone silent!
@@ -179,7 +201,7 @@ class PhoneWearMirrorService : Service() {
                 targetNodeId = targetNodeId
             )
         }
-        latestVram?.let { PhoneWearMirrorHub.broadcastVram(applicationContext, it, force = true) }
+        latestVram?.let { PhoneWearMirrorHub.broadcastVram(applicationContext, it, force = true, gameId = activeGameId) }
     }
 
     private fun persistCurrentState() {
@@ -198,7 +220,7 @@ class PhoneWearMirrorService : Service() {
         runCatching { bridge.stopSession() }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         activeGameId = null
-        BrickWidgetProvider.refreshAllWidgets(applicationContext)
+        BrickWidgetLiveService.setWearMirrorActive(applicationContext, false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -209,6 +231,7 @@ class PhoneWearMirrorService : Service() {
         runCatching { bridge.stopSession() }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
+        BrickWidgetLiveService.setWearMirrorActive(applicationContext, false)
         scope.cancel()
         super.onDestroy()
     }

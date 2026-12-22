@@ -30,8 +30,10 @@ import com.brickemupy.android.wearsync.PhoneWearMirrorHub
 import com.brickemupy.android.wearsync.PhoneWearMirrorService
 import com.brickemupy.android.wearsync.PhoneWearSyncBus
 import com.brickemupy.android.wearsync.WearSyncManager
+import com.brickemupy.android.widget.BrickWidgetLiveService
 import com.brickemupy.android.widget.BrickWidgetProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -145,11 +147,29 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        // Real-time Phone <-> Watch Live Mirror: handle instant remote button inputs from watch
+        // Real-time Phone <-> Watch Live Mirror: handle instant remote button inputs & combos from watch
         PhoneWearMirrorHub.registerForegroundInputHandler { cmd ->
             when {
                 cmd.startsWith("P:") -> pressButtonFromWatch(cmd.removePrefix("P:"))
                 cmd.startsWith("R:") -> releaseButtonFromWatch(cmd.removePrefix("R:"))
+                cmd.startsWith("PULSE:") -> {
+                    val btn = cmd.removePrefix("PULSE:")
+                    viewModelScope.launch {
+                        pressButtonFromWatch(btn)
+                        delay(130L)
+                        releaseButtonFromWatch(btn)
+                    }
+                }
+                cmd.startsWith("COMBO:") -> {
+                    val btns = cmd.removePrefix("COMBO:").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    if (btns.isNotEmpty()) {
+                        viewModelScope.launch {
+                            btns.forEach { pressButtonFromWatch(it) }
+                            delay(165L)
+                            btns.forEach { releaseButtonFromWatch(it) }
+                        }
+                    }
+                }
                 cmd == "RESET" -> {
                     PhoneWearMirrorHub.setAudioRoutedToWatch(true)
                     audioEngine.reset()
@@ -338,7 +358,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             latestVramBytes = vram
             handheldViewRef?.get()?.updateVram(vram)
             if (PhoneWearMirrorHub.hasMirrorWatches()) {
-                PhoneWearMirrorHub.broadcastVram(appContext, vram)
+                PhoneWearMirrorHub.broadcastVram(appContext, vram, gameId = gameId)
             }
             val now = System.currentTimeMillis()
             if (now - lastVramPersistMs > 3000L) {
@@ -397,11 +417,35 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             bridge.pause()
             audioEngine.reset()
         }
-        persistActiveSnapshotAndRefreshWidgets(autoSyncWatch = _uiState.value.prefs.autoSyncWearOs)
-        // If a Wear OS watch is actively mirroring right now, hand off seamlessly to background mirror service!
-        val mirrorNode = PhoneWearMirrorHub.activeMirrorNodes().firstOrNull()
-        if (mirrorNode != null) {
-            PhoneWearMirrorService.startForWatch(appContext, mirrorNode)
+        val active = _uiState.value.activeGame
+        val prefs = _uiState.value.prefs
+        viewModelScope.launch(Dispatchers.IO) {
+            var stateBytes: ByteArray? = null
+            if (active != null) {
+                stateBytes = bridge.exportStateBytes()
+                if (stateBytes != null) {
+                    repository.saveStateBytes(active.id, stateBytes)
+                }
+                latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
+            }
+
+            // Ordered single-engine handoff (prevents Python GIL contention & stale widget state!):
+            // If a Wear OS watch / Watch Face is actively mirroring, PhoneWearMirrorService runs the
+            // sole Python CPU thread and mirrors VRAM into widgets; otherwise BrickWidgetLiveService runs.
+            val mirrorNode = PhoneWearMirrorHub.activeMirrorNodes().firstOrNull()
+            if (mirrorNode != null) {
+                BrickWidgetLiveService.setWearMirrorActive(appContext, true)
+                PhoneWearMirrorService.startForWatch(appContext, mirrorNode)
+            } else {
+                BrickWidgetLiveService.resumeAfterMainApp(appContext)
+            }
+
+            if (prefs.autoSyncWearOs && active != null && active.isPlayable) {
+                val watches = wearSyncManager.queryPairedWatches()
+                if (watches.any { it.isCompanionInstalled }) {
+                    wearSyncManager.syncGameToWatches(active, prefs, repository, stateBytes)
+                }
+            }
         }
     }
 
@@ -414,7 +458,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 repository.saveStateBytes(active.id, stateBytes)
             }
             latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
-            BrickWidgetProvider.refreshAllWidgets(appContext)
+            if (!PhoneWearMirrorHub.hasMirrorWatches()) {
+                BrickWidgetProvider.refreshAllWidgets(appContext)
+            }
             if (autoSyncWatch && active.isPlayable) {
                 val watches = wearSyncManager.queryPairedWatches()
                 if (watches.any { it.isCompanionInstalled }) {
@@ -807,6 +853,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        PhoneWearMirrorHub.setMainAppForeground(false)
+        PhoneWearMirrorHub.registerForegroundInputHandler(null)
         bridge.stopSession()
         audioEngine.stop()
         _uiState.value.activeScene?.recycle()

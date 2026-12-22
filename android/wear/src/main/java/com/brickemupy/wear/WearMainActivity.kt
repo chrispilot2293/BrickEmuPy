@@ -3,6 +3,7 @@ package com.brickemupy.wear
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -63,19 +64,22 @@ import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
+import kotlin.math.abs
 
 /**
- * Wear OS Companion Activity supporting TWO seamless modes:
+ * Wear OS Companion Activity supporting TWO seamless modes + Swipe/Multi-Finger Controls:
  *  1. Real-Time Live Phone Mirror (default when paired phone is connected):
  *     - Phone runs the emulator at 100% full speed (including 4.00 MHz SPLB32 Uratama / V3!)
- *     - Streams tiny 256–512 byte raw VRAM frames over MessageClient at ~18 FPS
+ *     - Streams tiny 256–512 byte raw VRAM frames + compressed Watch Speaker audio over MessageClient
  *     - Watch renders razor-sharp native vector SVG LCD locally (0% watch Python CPU!)
- *     - Watch button taps send 10-byte PRESS/RELEASE commands directly to the phone in real time!
+ *     - Swipe Right = A, Single Tap = B, Swipe Left = C, 2-Finger Tap = A+C, 2-Finger Double Tap = A+B
  *  2. Standalone Local Watch Mode (when away from phone or toggled in menu):
  *     - Runs directly from local watch internal storage with 24 FPS low-power rendering + state sync.
  */
@@ -92,6 +96,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private var isLiveMirrorActive: Boolean = false
     @Volatile
     private var connectedPhoneNodeId: String? = null
+    @Volatile
+    private var lastVramSaveMs: Long = 0L
 
     private val vibrator: Vibrator? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -126,6 +132,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             WearSyncListenerService.PATH_LIVE_VRAM -> {
                 if (messageEvent.data.isNotEmpty()) {
                     viewRef?.get()?.updateVram(messageEvent.data)
+                    val now = SystemClock.uptimeMillis()
+                    val gameId = currentItem?.id
+                    if (gameId != null && now - lastVramSaveMs > 2500L) {
+                        lastVramSaveMs = now
+                        val copy = messageEvent.data.copyOf()
+                        ioScope.launch { store.saveLastVram(gameId, copy) }
+                    }
                 }
             }
             WearSyncListenerService.PATH_LIVE_AUDIO -> {
@@ -142,14 +155,18 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         }
     }
 
-    private fun pulseHaptic() {
+    private fun pulseHaptic(doublePulse: Boolean = false) {
         val vib = vibrator ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vib.vibrate(VibrationEffect.createOneShot(14L, 140))
+                if (doublePulse) {
+                    vib.vibrate(VibrationEffect.createWaveform(longArrayOf(0L, 14L, 38L, 16L), -1))
+                } else {
+                    vib.vibrate(VibrationEffect.createOneShot(14L, 145))
+                }
             } else {
                 @Suppress("DEPRECATION")
-                vib.vibrate(14L)
+                vib.vibrate(if (doublePulse) 28L else 14L)
             }
         }
     }
@@ -240,10 +257,24 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var activePrepared by remember { mutableStateOf<WearPreparedGame?>(null) }
         var fullScreenLcd by remember { mutableStateOf(store.fullScreenLcdMode) }
         var liveMirror by remember { mutableStateOf(store.liveMirrorMode) }
+        var swipeControls by remember { mutableStateOf(store.swipeControlsEnabled) }
+        var wfFullScreen by remember { mutableStateOf(store.watchFaceFullScreenLcd) }
+        var wfAodColorId by remember { mutableStateOf(store.watchFaceAodColorId) }
         var muted by remember { mutableStateOf(store.audioMuted) }
         var showMenu by remember { mutableStateOf(false) }
         var statusBanner by remember { mutableStateOf<String?>(null) }
+        var gestureHud by remember { mutableStateOf<String?>(null) }
+        var gestureHudJob by remember { mutableStateOf<Job?>(null) }
         var loading by remember { mutableStateOf(true) }
+
+        fun flashGestureHud(label: String) {
+            gestureHudJob?.cancel()
+            gestureHud = label
+            gestureHudJob = scope.launch {
+                delay(480L)
+                gestureHud = null
+            }
+        }
 
         fun loadWearGame(item: WearGameItem, useLiveMirror: Boolean) {
             scope.launch {
@@ -272,6 +303,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 store.activeGameId = item.id
                 activePrepared = prepared
                 loading = false
+
+                // Pre-fill cached VRAM immediately so display is never blank while connecting
+                store.loadLastVram(item.id)?.let { cached ->
+                    viewRef?.get()?.updateVram(cached)
+                }
 
                 if (useLiveMirror) {
                     // Phone-powered Real-Time Mirror: 0% watch Python CPU, full 4 MHz SPLB32 speed!
@@ -352,6 +388,37 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
+        fun pulseActiveButton(id: String?, hudLabel: String) {
+            if (id == null) return
+            pulseHaptic(doublePulse = false)
+            flashGestureHud(hudLabel)
+            if (isLiveMirrorActive) {
+                sendRemoteCommand("PULSE:$id")
+            } else {
+                scope.launch {
+                    bridge.pressButton(id)
+                    delay(130L)
+                    bridge.releaseButton(id)
+                }
+            }
+        }
+
+        fun comboActiveButtons(id1: String?, id2: String?, hudLabel: String) {
+            val btns = listOfNotNull(id1, id2).distinct()
+            if (btns.isEmpty()) return
+            pulseHaptic(doublePulse = true)
+            flashGestureHud(hudLabel)
+            if (isLiveMirrorActive) {
+                sendRemoteCommand("COMBO:${btns.joinToString(",")}")
+            } else {
+                scope.launch {
+                    btns.forEach { bridge.pressButton(it) }
+                    delay(165L)
+                    btns.forEach { bridge.releaseButton(it) }
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -363,6 +430,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     activeId = activePrepared?.item?.id,
                     fullScreenLcd = fullScreenLcd,
                     liveMirror = liveMirror,
+                    swipeControls = swipeControls,
+                    wfFullScreen = wfFullScreen,
+                    wfAodColorLabel = store.aodColorDisplayName(wfAodColorId),
                     muted = muted,
                     onToggleLiveMirror = {
                         val next = !liveMirror
@@ -375,10 +445,23 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             showMenu = false
                         }
                     },
+                    onToggleSwipeControls = {
+                        val next = !swipeControls
+                        swipeControls = next
+                        store.swipeControlsEnabled = next
+                    },
                     onToggleFullScreen = {
                         fullScreenLcd = !fullScreenLcd
                         store.fullScreenLcdMode = fullScreenLcd
                         showMenu = false
+                    },
+                    onToggleWatchFaceShell = {
+                        val next = !wfFullScreen
+                        wfFullScreen = next
+                        store.watchFaceFullScreenLcd = next
+                    },
+                    onCycleWatchFaceAodColor = {
+                        wfAodColorId = store.cycleWatchFaceAodColor()
                     },
                     onToggleMute = {
                         muted = !muted
@@ -413,11 +496,16 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         store.liveMirrorMode = false
                         loadWearGame(selected, useLiveMirror = false)
                     },
+                    onExitApp = { finish() },
                     onClose = { showMenu = false }
                 )
             } else {
                 val prepared = activePrepared
                 if (prepared != null && !loading) {
+                    val (btnA, btnB, btnC) = remember(prepared.buttonIds) {
+                        ControlDefaults.resolveAbcButtons(prepared.buttonIds)
+                    }
+
                     // Edge-to-edge crisp LCD / Handheld View
                     AndroidView(
                         modifier = Modifier
@@ -440,13 +528,93 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             view.lowPowerWatchMode = true
                             view.lcdStyle = store.lcdStyle
                             view.fullScreenLcdMode = fullScreenLcd
-                            view.controlSettings = GlobalControlSettings(directFaceplateTouch = !fullScreenLcd)
+                            view.controlSettings = GlobalControlSettings(
+                                directFaceplateTouch = !fullScreenLcd && !swipeControls
+                            )
                             view.scene = prepared.svgScene
                             viewRef = WeakReference(view)
                         }
                     )
                     DisposableEffect(Unit) {
                         onDispose { viewRef = null }
+                    }
+
+                    // Transparent Display Gesture Surface when Swipe Controls are enabled:
+                    //   Swipe Right       -> A (move icon select forward)
+                    //   Single Tap        -> B (select / confirm)
+                    //   Swipe Left        -> C (cancel / exit menu)
+                    //   Two-Finger Tap    -> A + C (sound / combo)
+                    //   2-Finger 2x Tap   -> A + B (pause / clock set)
+                    if (swipeControls) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = 24.dp, bottom = 38.dp)
+                                .pointerInput(btnA, btnB, btnC, liveMirror) {
+                                    val swipeMinPx = 34.dp.toPx()
+                                    val tapMaxMovePx = 22.dp.toPx()
+                                    val doubleTwoFingerWindowMs = 320L
+                                    var lastTwoFingerUpMs = 0L
+                                    var pendingTwoFingerJob: Job? = null
+
+                                    awaitEachGesture {
+                                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                                        val startPos = firstDown.position
+                                        var lastPos = startPos
+                                        var maxPointers = 1
+                                        var maxMove = 0f
+
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            if (pressedCount > maxPointers) {
+                                                maxPointers = pressedCount
+                                            }
+                                            event.changes.firstOrNull { it.id == firstDown.id }?.let { ch ->
+                                                lastPos = ch.position
+                                                val dist = (lastPos - startPos).getDistance()
+                                                if (dist > maxMove) maxMove = dist
+                                            }
+                                            if (maxPointers >= 2 || maxMove > viewConfiguration.touchSlop) {
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                            if (pressedCount == 0) break
+                                        }
+
+                                        val upMs = SystemClock.uptimeMillis()
+                                        if (maxPointers >= 2) {
+                                            if (lastTwoFingerUpMs > 0L && (upMs - lastTwoFingerUpMs) <= doubleTwoFingerWindowMs) {
+                                                pendingTwoFingerJob?.cancel()
+                                                pendingTwoFingerJob = null
+                                                lastTwoFingerUpMs = 0L
+                                                comboActiveButtons(btnA, btnB, "A + B")
+                                            } else {
+                                                lastTwoFingerUpMs = upMs
+                                                pendingTwoFingerJob?.cancel()
+                                                pendingTwoFingerJob = scope.launch {
+                                                    delay(doubleTwoFingerWindowMs)
+                                                    lastTwoFingerUpMs = 0L
+                                                    comboActiveButtons(btnA, btnC, "A + C")
+                                                }
+                                            }
+                                        } else {
+                                            val dx = lastPos.x - startPos.x
+                                            val dy = lastPos.y - startPos.y
+                                            when {
+                                                dx >= swipeMinPx && abs(dx) > abs(dy) * 1.15f -> {
+                                                    pulseActiveButton(btnA, "→ A")
+                                                }
+                                                dx <= -swipeMinPx && abs(dx) > abs(dy) * 1.15f -> {
+                                                    pulseActiveButton(btnC, "← C")
+                                                }
+                                                maxMove <= tapMaxMovePx -> {
+                                                    pulseActiveButton(btnB, "• B")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                        )
                     }
 
                     // Compact Top Menu Pill showing LIVE Mirror vs LOCAL status
@@ -480,6 +648,25 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Brief Gesture Feedback HUD Pill
+                    gestureHud?.let { hud ->
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 26.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xCC0D201B))
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = hud,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF7CFFB2)
                             )
                         }
                     }
@@ -663,15 +850,22 @@ private fun WearQuickMenu(
     activeId: String?,
     fullScreenLcd: Boolean,
     liveMirror: Boolean,
+    swipeControls: Boolean,
+    wfFullScreen: Boolean,
+    wfAodColorLabel: String,
     muted: Boolean,
     onToggleLiveMirror: () -> Unit,
+    onToggleSwipeControls: () -> Unit,
     onToggleFullScreen: () -> Unit,
+    onToggleWatchFaceShell: () -> Unit,
+    onCycleWatchFaceAodColor: () -> Unit,
     onToggleMute: () -> Unit,
     onSyncToPhone: () -> Unit,
     onPullFromPhone: () -> Unit,
     onSyncClock: () -> Unit,
     onReset: () -> Unit,
     onSelectGame: (WearGameItem) -> Unit,
+    onExitApp: () -> Unit,
     onClose: () -> Unit
 ) {
     ScalingLazyColumn(
@@ -702,6 +896,25 @@ private fun WearQuickMenu(
             }
         }
         item {
+            FilledTonalButton(onClick = onToggleSwipeControls, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (swipeControls) "Swipe Controls: ON" else "Swipe Controls: OFF",
+                    fontSize = 11.sp
+                )
+            }
+        }
+        if (swipeControls) {
+            item {
+                Text(
+                    text = "→ A • Tap B • ← C\n2-Tap A+C • 2×2-Tap A+B",
+                    fontSize = 9.sp,
+                    color = Color(0xFF9EC4BC),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        item {
             FilledTonalButton(onClick = onToggleFullScreen, modifier = Modifier.fillMaxWidth()) {
                 Icon(
                     imageVector = if (fullScreenLcd) WearIcons.FullscreenExit else WearIcons.Fullscreen,
@@ -710,6 +923,16 @@ private fun WearQuickMenu(
                 )
                 Spacer(Modifier.size(6.dp))
                 Text(if (fullScreenLcd) "Show Device Shell" else "Full-Screen LCD", fontSize = 11.sp)
+            }
+        }
+        item {
+            FilledTonalButton(onClick = onCycleWatchFaceAodColor, modifier = Modifier.fillMaxWidth()) {
+                Text("AOD Pixels: $wfAodColorLabel", fontSize = 11.sp)
+            }
+        }
+        item {
+            FilledTonalButton(onClick = onToggleWatchFaceShell, modifier = Modifier.fillMaxWidth()) {
+                Text(if (wfFullScreen) "Watch Face: Full LCD" else "Watch Face: Shell", fontSize = 11.sp)
             }
         }
         if (!liveMirror) {
@@ -781,6 +1004,11 @@ private fun WearQuickMenu(
         item {
             Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
                 Text("Back to Game", fontSize = 11.sp)
+            }
+        }
+        item {
+            FilledTonalButton(onClick = onExitApp, modifier = Modifier.fillMaxWidth()) {
+                Text("Exit App", fontSize = 11.sp)
             }
         }
     }

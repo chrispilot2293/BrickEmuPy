@@ -1,6 +1,7 @@
 package com.brickemupy.android.emulation
 
 import android.content.Context
+import android.os.Process
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -9,10 +10,14 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Kotlin bridge managing the Chaquopy Python interpreter and active AndroidEmulatorSession.
+ * Launches the Python CPU loop on an Android THREAD_PRIORITY_AUDIO thread so foreground services
+ * (Home Screen Widgets & Wear OS Live Mirror) stay scheduled on fast CPU cores even when MainActivity
+ * is closed or in the background.
  */
 class EmulatorBridge(private val context: Context) {
 
     private val activeSession = AtomicReference<PyObject?>(null)
+    private val cpuThread = AtomicReference<Thread?>(null)
 
     private fun ensurePython(): Python {
         if (!Python.isStarted()) {
@@ -40,14 +45,31 @@ class EmulatorBridge(private val context: Context) {
             targetFps
         )
         activeSession.set(session)
-        session.callAttr("start")
-        return runCatching { session.callAttr("is_clock_sync_supported").toBoolean() }.getOrDefault(false)
+        val supported = runCatching { session.callAttr("is_clock_sync_supported").toBoolean() }.getOrDefault(false)
+        val thread = Thread({
+            runCatching {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            }
+            runCatching {
+                session.callAttr("run_blocking")
+            }
+        }, "BrickEmuPy-CPU").apply {
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+        cpuThread.set(thread)
+        return supported
     }
 
     fun stopSession() {
         val old = activeSession.getAndSet(null)
+        val t = cpuThread.getAndSet(null)
         if (old != null) {
             runCatching { old.callAttr("stop") }
+        }
+        if (t != null && t !== Thread.currentThread() && t.isAlive) {
+            runCatching { t.join(1500L) }
         }
     }
 

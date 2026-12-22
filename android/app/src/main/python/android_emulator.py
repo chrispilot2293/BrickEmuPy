@@ -95,13 +95,21 @@ class AndroidEmulatorSession:
         )
         self._thread.start()
 
+    def run_blocking(self):
+        """Runs the emulation loop synchronously on the calling (Android audio-priority) thread."""
+        if self._running:
+            return
+        self._running = True
+        self._thread = threading.current_thread()
+        self._run_loop()
+
     def stop(self):
         if not self._running:
             return
         self._running = False
         self._cmd_queue.put((CMD_QUIT,))
         t = self._thread
-        if t is not None and t.is_alive():
+        if t is not None and t is not threading.current_thread() and t.is_alive():
             t.join(timeout=1.5)
         self._thread = None
         self._flush_eeprom()
@@ -305,7 +313,11 @@ class AndroidEmulatorSession:
                     self._emit_vram(force=True)
 
                 if self._paused:
-                    sleep(0.015)
+                    try:
+                        cmd = self._cmd_queue.get(timeout=0.25)
+                        self._cmd_queue.put(cmd)
+                    except queue.Empty:
+                        pass
                     continue
 
                 ns = perf_ns()

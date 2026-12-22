@@ -73,6 +73,8 @@ object PhoneWearMirrorHub {
     private var foregroundInputHandler: ((String) -> Unit)? = null
     @Volatile
     private var backgroundInputHandler: ((String) -> Unit)? = null
+    @Volatile
+    private var vramMirrorObserver: ((String, ByteArray) -> Unit)? = null
 
     private val audioLock = Any()
     private val audioOutBuf = ByteArrayOutputStream(4096)
@@ -138,6 +140,10 @@ object PhoneWearMirrorHub {
         backgroundInputHandler = handler
     }
 
+    fun registerVramMirrorObserver(observer: ((String, ByteArray) -> Unit)?) {
+        vramMirrorObserver = observer
+    }
+
     fun dispatchRemoteInput(command: String): Boolean {
         if (mirrorNodes.isNotEmpty()) {
             audioRoutedToWatch.set(true)
@@ -156,9 +162,18 @@ object PhoneWearMirrorHub {
     }
 
     /**
-     * Streams a tiny raw VRAM frame (256–512 bytes) to every actively mirroring Wear OS watch.
+     * Streams a tiny raw VRAM frame (256–512 bytes) to every actively mirroring Wear OS watch
+     * and notifies any attached local widget observer so widgets never need a competing Python thread.
      */
-    fun broadcastVram(context: Context, vram: ByteArray, force: Boolean = false) {
+    fun broadcastVram(
+        context: Context,
+        vram: ByteArray,
+        force: Boolean = false,
+        gameId: String? = null
+    ) {
+        if (gameId != null) {
+            vramMirrorObserver?.invoke(gameId, vram)
+        }
         if (mirrorNodes.isEmpty()) return
         val now = SystemClock.uptimeMillis()
         if (!force) {
@@ -352,7 +367,7 @@ class WearSyncManager(private val context: Context) {
             val resId = context.resources.getIdentifier("android_wear_micro_apk", "raw", context.packageName)
             if (resId == 0) return null
             val outDir = File(context.cacheDir, "wear_apk_export").apply { mkdirs() }
-            val outFile = File(outDir, "BrickEmuPy-WearOS-v1.4.1-signed.apk")
+            val outFile = File(outDir, "BrickEmuPy-WearOS-v1.5.0-signed.apk")
             context.resources.openRawResource(resId).use { input ->
                 outFile.outputStream().use { output -> input.copyTo(output) }
             }

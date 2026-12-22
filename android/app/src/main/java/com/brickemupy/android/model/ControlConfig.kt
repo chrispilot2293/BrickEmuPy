@@ -219,4 +219,50 @@ object ControlDefaults {
             .replace("DPAD_", "D-PAD ")
             .replace('_', ' ')
     }
+
+    /**
+     * Maps any handheld's button list to classic 3-button (A, B, C) roles for Wear OS swipe/tap
+     * controls and Watch Face interaction, skipping non-tactile screen tap sensors (screenFrame).
+     */
+    fun resolveAbcButtons(buttonIds: List<String>): Triple<String?, String?, String?> {
+        val candidates = buttonIds.filterNot { it.equals("screenFrame", ignoreCase = true) }
+        if (candidates.isEmpty()) return Triple(null, null, null)
+
+        val used = mutableSetOf<String>()
+        fun pickExactOrContains(exact: List<String>, contains: List<String>): String? {
+            exact.forEach { key ->
+                candidates.firstOrNull { it.equals(key, ignoreCase = true) && it !in used }?.let {
+                    used.add(it)
+                    return it
+                }
+            }
+            contains.forEach { key ->
+                candidates.firstOrNull { it.lowercase().contains(key) && it !in used }?.let {
+                    used.add(it)
+                    return it
+                }
+            }
+            return null
+        }
+
+        val btnA = pickExactOrContains(
+            exact = listOf("btnA", "btnLeft", "btnTop", "btnSelect", "btnMode"),
+            contains = listOf("left", "select", "mode", "top")
+        )
+        val btnB = pickExactOrContains(
+            exact = listOf("btnB", "btnCenter", "btnEnter", "btnRotate", "btnAction", "btnStart"),
+            contains = listOf("center", "middle", "enter", "rotate", "action", "fire", "start", "down")
+        )
+        val btnC = pickExactOrContains(
+            exact = listOf("btnC", "btnRight", "btnBottom", "btnCancel", "btnExit", "btnEsc"),
+            contains = listOf("right", "cancel", "exit", "esc", "bottom", "reset")
+        )
+
+        val remaining = candidates.filter { it !in used }
+        var remIdx = 0
+        val finalA = btnA ?: remaining.getOrNull(remIdx++)
+        val finalB = btnB ?: remaining.getOrNull(remIdx++)
+        val finalC = btnC ?: remaining.getOrNull(remIdx)
+        return Triple(finalA, finalB, finalC)
+    }
 }

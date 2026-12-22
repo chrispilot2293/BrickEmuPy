@@ -28,6 +28,7 @@ import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.emulation.EmulatorCallbacks
 import com.brickemupy.android.model.LcdStyleConfig
 import com.brickemupy.android.renderer.BrickSvgScene
+import com.brickemupy.android.wearsync.PhoneWearMirrorHub
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,8 +42,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground Service keeping placed BrickEmuPy Home Screen Widgets running in real time with
- * live LCD updates and live 44.1 kHz piezo audio. Automatically pauses when the phone screen turns
- * off or when MainActivity is in the foreground so there is zero audio conflict or battery waste.
+ * live LCD updates and live 44.1 kHz piezo audio. Automatically yields the Python GIL when
+ * MainActivity is foreground or PhoneWearMirrorService is actively streaming to Wear OS (mirroring
+ * those live VRAM frames straight into matching widgets!) so only ONE Python CPU thread ever runs.
  */
 class BrickWidgetLiveService : Service() {
 
@@ -54,14 +56,19 @@ class BrickWidgetLiveService : Service() {
         const val ACTION_WIDGET_DELETED = "com.brickemupy.android.widget.LIVE_WIDGET_DELETED"
         const val ACTION_PAUSE_FOR_MAIN_APP = "com.brickemupy.android.widget.LIVE_PAUSE_FOR_APP"
         const val ACTION_RESUME_AFTER_MAIN_APP = "com.brickemupy.android.widget.LIVE_RESUME_AFTER_APP"
+        const val ACTION_WEAR_MIRROR_STATE = "com.brickemupy.android.widget.LIVE_WEAR_MIRROR_STATE"
+        const val EXTRA_MIRROR_ACTIVE = "extra_mirror_active"
         const val ACTION_STOP_SERVICE = "com.brickemupy.android.widget.LIVE_STOP"
 
         private const val CHANNEL_ID = "brickemupy_live_widget"
         private const val NOTIFICATION_ID = 4201
-        private const val MIN_FRAME_PUSH_INTERVAL_MS = 95L // ~10.5 FPS max IPC push rate
+        // 155 ms (~6.5 FPS) cap + VRAM change deduplication prevents Android AppWidgetService Binder throttling
+        private const val MIN_FRAME_PUSH_INTERVAL_MS = 155L
 
         @Volatile
         private var mainAppForeground: Boolean = false
+        @Volatile
+        private var wearMirrorActive: Boolean = false
 
         fun startOrSync(context: Context, appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID) {
             if (!hasAnyWidgets(context)) return
@@ -126,6 +133,20 @@ class BrickWidgetLiveService : Service() {
             launchService(context, intent)
         }
 
+        fun setWearMirrorActive(context: Context, active: Boolean) {
+            wearMirrorActive = active
+            if (!hasAnyWidgets(context)) return
+            val intent = Intent(context, BrickWidgetLiveService::class.java).apply {
+                action = ACTION_WEAR_MIRROR_STATE
+                putExtra(EXTRA_MIRROR_ACTIVE, active)
+            }
+            if (active) {
+                runCatching { context.startService(intent) }
+            } else {
+                launchService(context, intent)
+            }
+        }
+
         fun hasAnyWidgets(context: Context): Boolean {
             val mgr = AppWidgetManager.getInstance(context)
             val ids = mgr.getAppWidgetIds(ComponentName(context, BrickWidgetProvider::class.java))
@@ -153,7 +174,8 @@ class BrickWidgetLiveService : Service() {
         @Volatile var soundEnabled: Boolean,
         val lastPushMs: AtomicLong = AtomicLong(0L),
         val renderInFlight: AtomicBoolean = AtomicBoolean(false),
-        @Volatile var lastVram: ByteArray? = null
+        @Volatile var lastVram: ByteArray? = null,
+        @Volatile var lastPushedVram: ByteArray? = null
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -163,8 +185,11 @@ class BrickWidgetLiveService : Service() {
     private var globalMuted: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
 
+    private fun shouldEmulateLocally(): Boolean =
+        screenOn.get() && !mainAppForeground && !wearMirrorActive
+
     private fun updateWakeLock() {
-        val shouldHold = screenOn.get() && !mainAppForeground && runtimes.isNotEmpty()
+        val shouldHold = shouldEmulateLocally() && runtimes.isNotEmpty()
         runCatching {
             val wl = wakeLock ?: return
             if (shouldHold) {
@@ -185,7 +210,7 @@ class BrickWidgetLiveService : Service() {
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     screenOn.set(true)
-                    if (!mainAppForeground) {
+                    if (shouldEmulateLocally()) {
                         resumeAllRuntimes(reloadFromDisk = false)
                         updateWakeLock()
                     }
@@ -210,6 +235,17 @@ class BrickWidgetLiveService : Service() {
             addAction(Intent.ACTION_USER_PRESENT)
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        // When Wear OS Live Mirror is running, mirror its live VRAM straight into matching widgets
+        // so widgets stay updated in real time without running a competing Python thread!
+        PhoneWearMirrorHub.registerVramMirrorObserver { gameId, vram ->
+            if (!screenOn.get() || mainAppForeground) return@registerVramMirrorObserver
+            for (rt in runtimes.values) {
+                if (rt.gameId == gameId) {
+                    pushFrameIfChanged(rt, vram)
+                }
+            }
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -242,10 +278,25 @@ class BrickWidgetLiveService : Service() {
                 pauseAllRuntimes(persist = true)
             }
 
+            ACTION_WEAR_MIRROR_STATE -> {
+                val active = intent?.getBooleanExtra(EXTRA_MIRROR_ACTIVE, false) ?: false
+                wearMirrorActive = active
+                if (active) {
+                    pauseAllRuntimes(persist = true)
+                } else if (shouldEmulateLocally()) {
+                    scope.launch {
+                        syncActiveWidgets(forceRebuildId = AppWidgetManager.INVALID_APPWIDGET_ID)
+                        if (shouldEmulateLocally()) {
+                            resumeAllRuntimes(reloadFromDisk = true)
+                        }
+                    }
+                }
+            }
+
             ACTION_RESUME_AFTER_MAIN_APP -> {
                 scope.launch {
                     syncActiveWidgets(forceRebuildId = AppWidgetManager.INVALID_APPWIDGET_ID)
-                    if (screenOn.get() && !mainAppForeground) {
+                    if (shouldEmulateLocally()) {
                         resumeAllRuntimes(reloadFromDisk = true)
                     }
                 }
@@ -301,11 +352,15 @@ class BrickWidgetLiveService : Service() {
                 val btnId = intent?.getStringExtra(BrickWidgetProvider.EXTRA_BUTTON_ID)
                 if (targetId != AppWidgetManager.INVALID_APPWIDGET_ID && !btnId.isNullOrBlank()) {
                     scope.launch {
+                        if (wearMirrorActive && PhoneWearMirrorHub.dispatchRemoteInput("PULSE:$btnId")) {
+                            return@launch
+                        }
                         ensureWidgetStarted(targetId)
                         val rt = runtimes[targetId] ?: return@launch
                         if (!screenOn.get()) screenOn.set(true)
                         rt.bridge.resume()
                         rt.audioEngine.setMuted(globalMuted || !rt.soundEnabled)
+                        updateWakeLock()
                         rt.bridge.pressButton(btnId)
                         delay(135L)
                         rt.bridge.releaseButton(btnId)
@@ -441,52 +496,26 @@ class BrickWidgetLiveService : Service() {
             vram = initialVram
         )
 
-        // Start real-time live emulation at 12 FPS (low Binder IPC overhead, full real-time clock & audio!)
+        // Start real-time live emulation at 10 FPS (deduplicated Binder IPC, full real-time clock & audio!)
         bridge.startSession(
             configJson = prepared.resolvedConfigJson,
             callbacks = object : EmulatorCallbacks {
                 override fun onReady() {
-                    if (mainAppForeground || !screenOn.get()) {
+                    if (!shouldEmulateLocally()) {
                         bridge.pause()
                     }
                 }
 
                 override fun onVram(vram: ByteArray) {
-                    runtime.lastVram = vram
-                    if (!screenOn.get() || mainAppForeground) return
-                    val now = SystemClock.uptimeMillis()
-                    val prev = runtime.lastPushMs.get()
-                    if (now - prev < MIN_FRAME_PUSH_INTERVAL_MS) return
-                    if (!runtime.renderInFlight.compareAndSet(false, true)) return
-                    runtime.lastPushMs.set(now)
-
-                    scope.launch(Dispatchers.Default) {
-                        try {
-                            val bmp = runtime.scene.renderCompositeBitmap(
-                                outWidth = runtime.bmpW,
-                                outHeight = runtime.bmpH,
-                                vram = vram,
-                                style = runtime.lcdStyle,
-                                fullScreenLcd = runtime.config.fullScreenLcd && !runtime.config.framelessSvgButtons
-                            )
-                            val widgetMgr = AppWidgetManager.getInstance(applicationContext)
-                            val partial = BrickWidgetProvider.buildPartialImageRemoteViews(
-                                context = applicationContext,
-                                appWidgetManager = widgetMgr,
-                                appWidgetId = appWidgetId,
-                                frameless = runtime.config.framelessSvgButtons,
-                                bmp = bmp
-                            )
-                            widgetMgr.partiallyUpdateAppWidget(appWidgetId, partial)
-                        } catch (_: Throwable) {
-                        } finally {
-                            runtime.renderInFlight.set(false)
-                        }
+                    if (!shouldEmulateLocally()) {
+                        runtime.lastVram = vram
+                        return
                     }
+                    pushFrameIfChanged(runtime, vram)
                 }
 
                 override fun onAudioBatch(packedEvents: ByteArray) {
-                    if (screenOn.get() && !mainAppForeground && !globalMuted && runtime.soundEnabled) {
+                    if (shouldEmulateLocally() && !globalMuted && runtime.soundEnabled) {
                         runtime.audioEngine.submitBatch(packedEvents)
                     }
                 }
@@ -501,8 +530,45 @@ class BrickWidgetLiveService : Service() {
             },
             autoSyncClock = prefs.autoSyncClock,
             initialStateBytes = savedState,
-            targetFps = 12
+            targetFps = 10
         )
+    }
+
+    private fun pushFrameIfChanged(runtime: WidgetRuntime, vram: ByteArray) {
+        runtime.lastVram = vram
+        val prevPushed = runtime.lastPushedVram
+        if (prevPushed != null && prevPushed.contentEquals(vram)) return
+        val now = SystemClock.uptimeMillis()
+        val prevMs = runtime.lastPushMs.get()
+        if (now - prevMs < MIN_FRAME_PUSH_INTERVAL_MS) return
+        if (!runtime.renderInFlight.compareAndSet(false, true)) return
+        runtime.lastPushMs.set(now)
+        val vramCopy = vram.copyOf()
+        runtime.lastPushedVram = vramCopy
+
+        scope.launch(Dispatchers.Default) {
+            try {
+                val bmp = runtime.scene.renderCompositeBitmap(
+                    outWidth = runtime.bmpW,
+                    outHeight = runtime.bmpH,
+                    vram = vramCopy,
+                    style = runtime.lcdStyle,
+                    fullScreenLcd = runtime.config.fullScreenLcd && !runtime.config.framelessSvgButtons
+                )
+                val widgetMgr = AppWidgetManager.getInstance(applicationContext)
+                val partial = BrickWidgetProvider.buildPartialImageRemoteViews(
+                    context = applicationContext,
+                    appWidgetManager = widgetMgr,
+                    appWidgetId = runtime.appWidgetId,
+                    frameless = runtime.config.framelessSvgButtons,
+                    bmp = bmp
+                )
+                widgetMgr.partiallyUpdateAppWidget(runtime.appWidgetId, partial)
+            } catch (_: Throwable) {
+            } finally {
+                runtime.renderInFlight.set(false)
+            }
+        }
     }
 
     private fun pauseAllRuntimes(persist: Boolean) {
@@ -563,6 +629,7 @@ class BrickWidgetLiveService : Service() {
     }
 
     override fun onDestroy() {
+        PhoneWearMirrorHub.registerVramMirrorObserver(null)
         runCatching { unregisterReceiver(screenReceiver) }
         stopAllRuntimes(persist = true)
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }

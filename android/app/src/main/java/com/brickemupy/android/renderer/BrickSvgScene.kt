@@ -308,6 +308,143 @@ class BrickSvgScene(
         return bmp
     }
 
+    /**
+     * Direct zero-allocation Canvas renderer for the Wear OS Watch Face:
+     * - Interactive mode: renders full-width LCD or full Device Shell with cached ghost layer & live segments.
+     * - Always-On Display (AOD) mode: renders pure AMOLED #000000 black with ZERO ghost glow and
+     *   inverts active LCD pixels to pure white or the user's selected accent color (+ burn-in pixel shift).
+     */
+    fun drawWatchFaceScene(
+        canvas: Canvas,
+        drawBounds: RectF,
+        vram: ByteArray?,
+        style: com.brickemupy.android.model.LcdStyleConfig,
+        fullScreenLcd: Boolean,
+        isAmbient: Boolean,
+        ambientPixelColor: Int,
+        burnInShiftX: Float = 0f,
+        burnInShiftY: Float = 0f
+    ) {
+        val w = drawBounds.width()
+        val h = drawBounds.height()
+        if (w <= 4f || h <= 4f) return
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE }
+        val ramSize = vram?.size ?: 0
+
+        canvas.save()
+        if (isAmbient) {
+            // Pure AMOLED black inverted AOD: fit LCD tightly with subtle burn-in pixel shift
+            val src = lcdDisplayBounds
+            val scale = min(w / src.width().coerceAtLeast(1f), h / src.height().coerceAtLeast(1f))
+            val drawW = src.width() * scale
+            val drawH = src.height() * scale
+            val left = drawBounds.left + (w - drawW) * 0.5f + burnInShiftX
+            val top = drawBounds.top + (h - drawH) * 0.5f + burnInShiftY
+
+            canvas.translate(left - src.left * scale, top - src.top * scale)
+            canvas.scale(scale, scale)
+
+            if (ramSize > 0) {
+                // Inverted active pixels: bright white or selected accent color on AMOLED #000000
+                val aodColor = (0xFF shl 24) or (ambientPixelColor and 0x00FFFFFF)
+                fillPaint.color = aodColor
+                strokePaint.color = aodColor
+                for (seg in segments) {
+                    if (seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)) {
+                        for (prim in seg.primitives) {
+                            if (prim.hasFill) canvas.drawPath(prim.path, fillPaint)
+                            if (prim.hasStroke) {
+                                strokePaint.strokeWidth = prim.strokeWidth
+                                strokePaint.strokeCap = prim.strokeCap
+                                strokePaint.strokeJoin = prim.strokeJoin
+                                canvas.drawPath(prim.path, strokePaint)
+                            }
+                        }
+                    }
+                }
+            }
+            canvas.restore()
+            return
+        }
+
+        // Interactive Watch Face rendering
+        val activeColor = style.activePixelColor.toInt()
+        val reflectorColor = if (style.useCustomReflector) style.reflectorColor.toInt() else authenticReflectorColor
+        val ghostColor = if (style.useCustomGhostColor) style.ghostPixelColor.toInt() else activeColor
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        if (fullScreenLcd) {
+            val src = lcdDisplayBounds
+            val scale = min(w / src.width().coerceAtLeast(1f), h / src.height().coerceAtLeast(1f))
+            val drawW = src.width() * scale
+            val drawH = src.height() * scale
+            val left = drawBounds.left + (w - drawW) * 0.5f
+            val top = drawBounds.top + (h - drawH) * 0.5f
+
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.FILL
+                this.color = reflectorColor
+            }
+            val bgRect = RectF(left - 6f, top - 6f, left + drawW + 6f, top + drawH + 6f)
+            val radius = min(drawW, drawH) * 0.08f
+            canvas.drawRoundRect(bgRect, radius, radius, bgPaint)
+
+            canvas.translate(left - src.left * scale, top - src.top * scale)
+            canvas.scale(scale, scale)
+        } else {
+            val scale = min(w / viewBoxWidth.coerceAtLeast(1f), h / viewBoxHeight.coerceAtLeast(1f))
+            val drawW = viewBoxWidth * scale
+            val drawH = viewBoxHeight * scale
+            val left = drawBounds.left + (w - drawW) * 0.5f
+            val top = drawBounds.top + (h - drawH) * 0.5f
+            canvas.translate(left, top)
+            canvas.scale(scale, scale)
+
+            val bodyBmp = getBodyBitmap(w.toInt().coerceIn(280, 480), style.useCustomReflector, reflectorColor)
+            if (bodyBmp != null && !bodyBmp.isRecycled) {
+                canvas.drawBitmap(bodyBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
+            }
+        }
+
+        val ghostAlpha = (style.ghostOpacity * 255f).toInt().coerceIn(0, 120)
+        if (ghostAlpha > 0) {
+            val ghostBmp = getGhostBitmap(w.toInt().coerceIn(280, 480), ghostColor, ghostAlpha)
+            if (ghostBmp != null && !ghostBmp.isRecycled) {
+                canvas.drawBitmap(ghostBmp, null, lcdDisplayBounds, bmpPaint)
+            }
+        }
+
+        if (ramSize > 0) {
+            val activeAlpha = (style.pixelContrast.coerceIn(0.4f, 1.0f) * 255f).toInt().coerceIn(0, 255)
+            val colorInt = (activeColor and 0x00FFFFFF) or (activeAlpha shl 24)
+            fillPaint.color = colorInt
+            strokePaint.color = colorInt
+            for (seg in segments) {
+                if (seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)) {
+                    for (prim in seg.primitives) {
+                        if (prim.hasFill) canvas.drawPath(prim.path, fillPaint)
+                        if (prim.hasStroke) {
+                            strokePaint.strokeWidth = prim.strokeWidth
+                            strokePaint.strokeCap = prim.strokeCap
+                            strokePaint.strokeJoin = prim.strokeJoin
+                            canvas.drawPath(prim.path, strokePaint)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!fullScreenLcd) {
+            val overlayBmp = getOverlayBitmap(w.toInt().coerceIn(280, 480))
+            if (overlayBmp != null && !overlayBmp.isRecycled) {
+                canvas.drawBitmap(overlayBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
+            }
+        }
+        canvas.restore()
+    }
+
     fun recycle() {
         cachedBodyBitmap?.recycle()
         cachedBodyBitmap = null

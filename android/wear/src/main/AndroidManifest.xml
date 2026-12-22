@@ -21,10 +21,47 @@
         <activity
             android:name="com.brickemupy.wear.WearMainActivity"
             android:exported="true"
-            android:taskAffinity="">
+            android:taskAffinity=""
+            android:theme="@style/Theme.BrickEmuWear">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Interactive BrickEmuPy Watch Face with Live Mirror & Inverted AMOLED AOD -->
+        <service
+            android:name="com.brickemupy.wear.BrickWatchFaceService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="BrickEmuPy Live"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/watch_face" />
+            <meta-data
+                android:name="com.google.android.wearable.watchface.preview"
+                android:resource="@drawable/watch_face_preview" />
+            <meta-data
+                android:name="com.google.android.wearable.watchface.preview_circular"
+                android:resource="@drawable/watch_face_preview" />
+            <meta-data
+                android:name="com.google.android.wearable.watchface.wearableConfigurationAction"
+                android:value="com.brickemupy.wear.CONFIG_WATCH_FACE" />
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+                <category android:name="com.google.android.wearable.watchface.category.WATCH_FACE" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name="com.brickemupy.wear.BrickWatchFaceConfigActivity"
+            android:exported="true"
+            android:label="BrickEmuPy Watch Face">
+            <intent-filter>
+                <action android:name="com.brickemupy.wear.CONFIG_WATCH_FACE" />
+                <category android:name="com.google.android.wearable.watchface.category.WEARABLE_CONFIGURATION" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 

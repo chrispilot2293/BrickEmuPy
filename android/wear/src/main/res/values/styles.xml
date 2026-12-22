@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.BrickEmuWear" parent="@android:style/Theme.DeviceDefault">
+        <!-- Prevent accidental Wear OS edge swipe-to-dismiss when using Swipe Right = Button A -->
+        <item name="android:windowSwipeToDismiss">false</item>
+    </style>
+</resources>

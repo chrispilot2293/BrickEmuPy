@@ -62,6 +62,81 @@ class WearSyncedStore(private val context: Context) {
 
     private fun safeId(id: String): String = id.replace(Regex("[^A-Za-z0-9_-]"), "_")
 
+    var swipeControlsEnabled: Boolean
+        get() = prefs.getBoolean("swipe_controls_enabled", true)
+        set(value) = prefs.edit().putBoolean("swipe_controls_enabled", value).apply()
+
+    var watchFaceFullScreenLcd: Boolean
+        get() = prefs.getBoolean("wf_full_screen_lcd", true)
+        set(value) = prefs.edit().putBoolean("wf_full_screen_lcd", value).apply()
+
+    /**
+     * Inverted AMOLED Always-On Display active pixel color mode:
+     * "white" | "selected" | "cyan" | "mint" | "amber" | "pink"
+     */
+    var watchFaceAodColorId: String
+        get() = prefs.getString("wf_aod_color_id", "white") ?: "white"
+        set(value) = prefs.edit().putString("wf_aod_color_id", value).apply()
+
+    fun resolveWatchFaceAodPixelColor(): Int {
+        return when (watchFaceAodColorId) {
+            "white" -> 0xFFFFFFFF.toInt()
+            "cyan" -> 0xFF7CF7FF.toInt()
+            "mint" -> 0xFF8FF7B8.toInt()
+            "amber" -> 0xFFFFD166.toInt()
+            "pink" -> 0xFFFF85D8.toInt()
+            "selected" -> {
+                // Brighten selected LCD color if it's a dark classic LCD ink so it glows cleanly on AMOLED black
+                val base = lcdStyle.activePixelColor.toInt()
+                val r = (base shr 16) and 0xFF
+                val g = (base shr 8) and 0xFF
+                val b = base and 0xFF
+                val luma = (r * 299 + g * 587 + b * 114) / 1000
+                if (luma < 90) {
+                    // Invert dark ink color to bright complementary highlight or crisp white
+                    val ir = (255 - r).coerceIn(180, 255)
+                    val ig = (255 - g).coerceIn(180, 255)
+                    val ib = (255 - b).coerceIn(180, 255)
+                    (0xFF shl 24) or (ir shl 16) or (ig shl 8) or ib
+                } else {
+                    (0xFF shl 24) or (base and 0x00FFFFFF)
+                }
+            }
+            else -> 0xFFFFFFFF.toInt()
+        }
+    }
+
+    fun aodColorDisplayName(id: String = watchFaceAodColorId): String = when (id) {
+        "white" -> "Pure White"
+        "selected" -> "Selected LCD Color"
+        "cyan" -> "Indiglo Cyan"
+        "mint" -> "Mint Phosphor"
+        "amber" -> "Warm Amber"
+        "pink" -> "Retro Pink"
+        else -> "Pure White"
+    }
+
+    fun cycleWatchFaceAodColor(): String {
+        val order = listOf("white", "selected", "cyan", "mint", "amber", "pink")
+        val next = order[(order.indexOf(watchFaceAodColorId) + 1) % order.size]
+        watchFaceAodColorId = next
+        return next
+    }
+
+    fun saveLastVram(gameId: String, vram: ByteArray) {
+        runCatching {
+            val dir = File(context.filesDir, "vram_cache").apply { mkdirs() }
+            File(dir, "${safeId(gameId)}.vram").writeBytes(vram)
+        }
+    }
+
+    fun loadLastVram(gameId: String): ByteArray? {
+        return runCatching {
+            val f = File(File(context.filesDir, "vram_cache"), "${safeId(gameId)}.vram")
+            if (f.exists()) f.readBytes() else null
+        }.getOrNull()
+    }
+
     var fullScreenLcdMode: Boolean
         get() = prefs.getBoolean("full_screen_lcd", true) // Default full-width LCD on watches!
         set(value) = prefs.edit().putBoolean("full_screen_lcd", value).apply()

@@ -184,4 +184,19 @@ class BrickEmuUnitTest {
         hub.removeMirrorWatch("watch-1")
         assertTrue(!hub.shouldRouteAudioToWatch())
     }
+
+    @Test
+    fun resolveAbcButtons_mapsTamagotchiAndSkipsScreenFrame() {
+        val uratama = ControlDefaults.resolveAbcButtons(listOf("btnLeft", "btnCenter", "btnRight"))
+        assertEquals(Triple("btnLeft", "btnCenter", "btnRight"), uratama)
+
+        val angel = ControlDefaults.resolveAbcButtons(listOf("screenFrame", "btnLeft", "btnCenter", "btnRight"))
+        assertEquals(Triple("btnLeft", "btnCenter", "btnRight"), angel)
+
+        val digimon = ControlDefaults.resolveAbcButtons(listOf("btnTop", "btnCenter", "btnBottom", "btnReset"))
+        assertEquals(Triple("btnTop", "btnCenter", "btnBottom"), digimon)
+
+        val dtector = ControlDefaults.resolveAbcButtons(listOf("btnA", "btnB", "btnC", "btnSensor"))
+        assertEquals(Triple("btnA", "btnB", "btnC"), dtector)
+    }
 }
