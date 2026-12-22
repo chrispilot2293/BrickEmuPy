@@ -22,4 +22,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "BrickEmuPyAndroid"
-include(":app", ":wear")
+include(":app", ":wear", ":wear-watchface")

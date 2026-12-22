@@ -419,6 +419,18 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
         val active = _uiState.value.activeGame
         val prefs = _uiState.value.prefs
+
+        // Promote background foreground service SYNCHRONOUSLY while MainActivity is still in its
+        // foreground lifecycle window so Android 14–16 never rejects startForegroundService() or
+        // moves the process into the Cached App Freezer!
+        val mirrorNode = PhoneWearMirrorHub.activeMirrorNodes().firstOrNull()
+        if (mirrorNode != null) {
+            BrickWidgetLiveService.setWearMirrorActive(appContext, true)
+            PhoneWearMirrorService.startForWatch(appContext, mirrorNode)
+        } else if (BrickWidgetLiveService.hasAnyWidgets(appContext)) {
+            BrickWidgetLiveService.resumeAfterMainApp(appContext)
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             var stateBytes: ByteArray? = null
             if (active != null) {
@@ -429,14 +441,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
             }
 
-            // Ordered single-engine handoff (prevents Python GIL contention & stale widget state!):
-            // If a Wear OS watch / Watch Face is actively mirroring, PhoneWearMirrorService runs the
-            // sole Python CPU thread and mirrors VRAM into widgets; otherwise BrickWidgetLiveService runs.
-            val mirrorNode = PhoneWearMirrorHub.activeMirrorNodes().firstOrNull()
-            if (mirrorNode != null) {
-                BrickWidgetLiveService.setWearMirrorActive(appContext, true)
-                PhoneWearMirrorService.startForWatch(appContext, mirrorNode)
-            } else {
+            // Reload freshly saved state into whichever single background service is active
+            if (mirrorNode == null && BrickWidgetLiveService.hasAnyWidgets(appContext)) {
                 BrickWidgetLiveService.resumeAfterMainApp(appContext)
             }
 

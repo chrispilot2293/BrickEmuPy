@@ -45,6 +45,7 @@ class AndroidEmulatorSession:
         self._config = json.loads(config_json)
         self._callbacks = callbacks
         self._cmd_queue = queue.Queue()
+        self._wake_event = threading.Event()
         self._running = False
         self._paused = False
         self._thread = None
@@ -83,6 +84,7 @@ class AndroidEmulatorSession:
     def import_state_bytes(self, state_bytes):
         if state_bytes:
             self._pending_import_state = bytes(state_bytes)
+            self._wake_event.set()
 
     def start(self):
         if self._running:
@@ -95,19 +97,12 @@ class AndroidEmulatorSession:
         )
         self._thread.start()
 
-    def run_blocking(self):
-        """Runs the emulation loop synchronously on the calling (Android audio-priority) thread."""
-        if self._running:
-            return
-        self._running = True
-        self._thread = threading.current_thread()
-        self._run_loop()
-
     def stop(self):
         if not self._running:
             return
         self._running = False
         self._cmd_queue.put((CMD_QUIT,))
+        self._wake_event.set()
         t = self._thread
         if t is not None and t is not threading.current_thread() and t.is_alive():
             t.join(timeout=1.5)
@@ -119,9 +114,11 @@ class AndroidEmulatorSession:
 
     def resume(self):
         self._cmd_queue.put((CMD_RESUME,))
+        self._wake_event.set()
 
     def reset(self):
         self._cmd_queue.put((CMD_RESET,))
+        self._wake_event.set()
 
     def set_speed(self, speed_multiplier: float):
         # speed_multiplier > 1.0 means faster (shorter cycle time)
@@ -130,9 +127,11 @@ class AndroidEmulatorSession:
 
     def press_button(self, name: str):
         self._cmd_queue.put((CMD_BTN_PRESS, str(name)))
+        self._wake_event.set()
 
     def release_button(self, name: str):
         self._cmd_queue.put((CMD_BTN_RELEASE, str(name)))
+        self._wake_event.set()
 
     def set_auto_sync_clock(self, enabled: bool):
         self._cmd_queue.put((CMD_SET_AUTO_SYNC_CLOCK, bool(enabled)))
@@ -313,11 +312,8 @@ class AndroidEmulatorSession:
                     self._emit_vram(force=True)
 
                 if self._paused:
-                    try:
-                        cmd = self._cmd_queue.get(timeout=0.25)
-                        self._cmd_queue.put(cmd)
-                    except queue.Empty:
-                        pass
+                    self._wake_event.wait(0.25)
+                    self._wake_event.clear()
                     continue
 
                 ns = perf_ns()

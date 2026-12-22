@@ -1,15 +1,17 @@
 package com.brickemupy.wear
 
 import android.content.Context
+import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.view.WindowManager
+import android.text.format.DateFormat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -31,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,6 +42,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.wear.ambient.AmbientLifecycleObserver
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.material3.Button
@@ -71,10 +77,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
 /**
- * Wear OS Companion Activity supporting TWO seamless modes + Swipe/Multi-Finger Controls:
+ * Wear OS Companion Activity supporting TWO seamless modes + Swipe/Multi-Finger Controls + Inverted AMOLED AOD:
  *  1. Real-Time Live Phone Mirror (default when paired phone is connected):
  *     - Phone runs the emulator at 100% full speed (including 4.00 MHz SPLB32 Uratama / V3!)
  *     - Streams tiny 256–512 byte raw VRAM frames + compressed Watch Speaker audio over MessageClient
@@ -82,6 +90,8 @@ import kotlin.math.abs
  *     - Swipe Right = A, Single Tap = B, Swipe Left = C, 2-Finger Tap = A+C, 2-Finger Double Tap = A+B
  *  2. Standalone Local Watch Mode (when away from phone or toggled in menu):
  *     - Runs directly from local watch internal storage with 24 FPS low-power rendering + state sync.
+ *  3. Always-On Display (AOD) Ambient Mode:
+ *     - Automatically renders pure #000000 AMOLED black with inverted active pixels (Pure White or selected color).
  */
 class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListener {
 
@@ -93,11 +103,52 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private var viewRef: WeakReference<BrickHandheldView>? = null
     private var currentItem: WearGameItem? = null
     @Volatile
+    private var latestVram: ByteArray? = null
+    @Volatile
     private var isLiveMirrorActive: Boolean = false
     @Volatile
     private var connectedPhoneNodeId: String? = null
     @Volatile
     private var lastVramSaveMs: Long = 0L
+
+    private var isAmbientState by mutableStateOf(false)
+    private var burnInProtection by mutableStateOf(false)
+    private var ambientTick by mutableIntStateOf(0)
+
+    private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
+        override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
+            isAmbientState = true
+            burnInProtection = ambientDetails.burnInProtectionRequired
+            ambientTick++
+            audioEngine.reset()
+            if (isLiveMirrorActive) {
+                stopPhoneMirrorSessionAsync()
+            } else {
+                bridge.pause()
+            }
+            val id = currentItem?.id
+            val vram = latestVram
+            if (id != null && vram != null) {
+                ioScope.launch {
+                    store.saveLastVram(id, vram)
+                    BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                }
+            }
+        }
+
+        override fun onUpdateAmbient() {
+            ambientTick++
+        }
+
+        override fun onExitAmbient() {
+            isAmbientState = false
+            if (isLiveMirrorActive) {
+                ioScope.launch { startPhoneMirrorSession() }
+            } else {
+                bridge.resume()
+            }
+        }
+    }
 
     private val vibrator: Vibrator? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -110,7 +161,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        lifecycle.addObserver(AmbientLifecycleObserver(this, ambientCallback))
 
         store = WearSyncedStore(applicationContext)
         bridge = EmulatorBridge(applicationContext)
@@ -131,13 +182,17 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         when (messageEvent.path) {
             WearSyncListenerService.PATH_LIVE_VRAM -> {
                 if (messageEvent.data.isNotEmpty()) {
+                    latestVram = messageEvent.data
                     viewRef?.get()?.updateVram(messageEvent.data)
                     val now = SystemClock.uptimeMillis()
                     val gameId = currentItem?.id
                     if (gameId != null && now - lastVramSaveMs > 2500L) {
                         lastVramSaveMs = now
                         val copy = messageEvent.data.copyOf()
-                        ioScope.launch { store.saveLastVram(gameId, copy) }
+                        ioScope.launch {
+                            store.saveLastVram(gameId, copy)
+                            BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                        }
                     }
                 }
             }
@@ -424,7 +479,54 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            if (showMenu) {
+            if (isAmbientState) {
+                val prepared = activePrepared
+                val tick = ambientTick
+                val is24h = DateFormat.is24HourFormat(this@WearMainActivity)
+                val nowStr = remember(tick, is24h) {
+                    LocalTime.now().format(DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm"))
+                }
+                val aodPixelColor = store.resolveWatchFaceAodPixelColor()
+                val shiftX = if (burnInProtection) ((tick % 5) - 2) * 1.4f else 0f
+                val shiftY = if (burnInProtection) (((tick / 5) % 5) - 2) * 1.4f else 0f
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    Text(
+                        text = nowStr,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(aodPixelColor),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 12.dp)
+                    )
+                    if (prepared != null) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = 38.dp, bottom = 22.dp, start = 18.dp, end = 18.dp)
+                        ) {
+                            drawIntoCanvas { c ->
+                                prepared.svgScene.drawWatchFaceScene(
+                                    canvas = c.nativeCanvas,
+                                    drawBounds = RectF(0f, 0f, size.width, size.height),
+                                    vram = latestVram,
+                                    style = store.lcdStyle,
+                                    fullScreenLcd = true,
+                                    isAmbient = true,
+                                    ambientPixelColor = aodPixelColor,
+                                    burnInShiftX = shiftX,
+                                    burnInShiftY = shiftY
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (showMenu) {
                 WearQuickMenu(
                     games = games,
                     activeId = activePrepared?.item?.id,
@@ -766,6 +868,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     override fun onReady() {}
                     override fun onVram(vram: ByteArray) {
                         if (!isLiveMirrorActive) {
+                            latestVram = vram
                             viewRef?.get()?.updateVram(vram)
                         }
                     }
@@ -813,6 +916,14 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         super.onPause()
         Wearable.getMessageClient(this).removeListener(this)
         audioEngine.reset()
+        val id = currentItem?.id
+        val vram = latestVram
+        if (id != null && vram != null) {
+            ioScope.launch {
+                store.saveLastVram(id, vram)
+                BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+            }
+        }
         if (isLiveMirrorActive) {
             stopPhoneMirrorSessionAsync()
         } else {

@@ -29,41 +29,83 @@
             </intent-filter>
         </activity>
 
-        <!-- Interactive BrickEmuPy Watch Face with Live Mirror & Inverted AMOLED AOD -->
+        <!-- WFF Watch Face Live LCD & Inverted AMOLED AOD Complication Provider -->
         <service
-            android:name="com.brickemupy.wear.BrickWatchFaceService"
-            android:directBootAware="true"
+            android:name="com.brickemupy.wear.BrickLcdComplicationService"
             android:exported="true"
-            android:label="BrickEmuPy Live"
-            android:permission="android.permission.BIND_WALLPAPER">
-            <meta-data
-                android:name="android.service.wallpaper"
-                android:resource="@xml/watch_face" />
-            <meta-data
-                android:name="com.google.android.wearable.watchface.preview"
-                android:resource="@drawable/watch_face_preview" />
-            <meta-data
-                android:name="com.google.android.wearable.watchface.preview_circular"
-                android:resource="@drawable/watch_face_preview" />
-            <meta-data
-                android:name="com.google.android.wearable.watchface.wearableConfigurationAction"
-                android:value="com.brickemupy.wear.CONFIG_WATCH_FACE" />
+            android:icon="@mipmap/ic_launcher"
+            android:label="BrickEmuPy Live Screen"
+            android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER">
             <intent-filter>
-                <action android:name="android.service.wallpaper.WallpaperService" />
-                <category android:name="com.google.android.wearable.watchface.category.WATCH_FACE" />
+                <action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST" />
             </intent-filter>
+            <meta-data
+                android:name="android.support.wearable.complications.SUPPORTED_TYPES"
+                android:value="SMALL_IMAGE" />
+            <meta-data
+                android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS"
+                android:value="60" />
         </service>
 
-        <activity
-            android:name="com.brickemupy.wear.BrickWatchFaceConfigActivity"
+        <!-- WFF Watch Face Interactive A / B / C Button Providers -->
+        <service
+            android:name="com.brickemupy.wear.BrickButtonAComplicationService"
             android:exported="true"
-            android:label="BrickEmuPy Watch Face">
+            android:icon="@mipmap/ic_launcher"
+            android:label="BrickEmuPy Button A"
+            android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER">
             <intent-filter>
-                <action android:name="com.brickemupy.wear.CONFIG_WATCH_FACE" />
-                <category android:name="com.google.android.wearable.watchface.category.WEARABLE_CONFIGURATION" />
-                <category android:name="android.intent.category.DEFAULT" />
+                <action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST" />
             </intent-filter>
-        </activity>
+            <meta-data
+                android:name="android.support.wearable.complications.SUPPORTED_TYPES"
+                android:value="SHORT_TEXT" />
+            <meta-data
+                android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS"
+                android:value="0" />
+        </service>
+
+        <service
+            android:name="com.brickemupy.wear.BrickButtonBComplicationService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="BrickEmuPy Button B"
+            android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER">
+            <intent-filter>
+                <action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST" />
+            </intent-filter>
+            <meta-data
+                android:name="android.support.wearable.complications.SUPPORTED_TYPES"
+                android:value="SHORT_TEXT" />
+            <meta-data
+                android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS"
+                android:value="0" />
+        </service>
+
+        <service
+            android:name="com.brickemupy.wear.BrickButtonCComplicationService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="BrickEmuPy Button C"
+            android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER">
+            <intent-filter>
+                <action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST" />
+            </intent-filter>
+            <meta-data
+                android:name="android.support.wearable.complications.SUPPORTED_TYPES"
+                android:value="SHORT_TEXT" />
+            <meta-data
+                android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS"
+                android:value="0" />
+        </service>
+
+        <receiver
+            android:name="com.brickemupy.wear.BrickWatchFaceActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.brickemupy.wear.ACTION_WATCHFACE_BUTTON" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name="com.brickemupy.wear.WearSyncListenerService"

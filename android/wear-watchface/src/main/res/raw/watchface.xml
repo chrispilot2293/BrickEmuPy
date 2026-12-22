@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WatchFace width="450" height="450" clipShape="CIRCLE">
+    <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+    <Metadata key="PREVIEW_TIME" value="10:08:32" />
+
+    <UserConfigurations>
+        <ColorConfiguration id="aodColor" displayName="aod_color_label" defaultValue="white">
+            <ColorOption id="white" displayName="color_white" colors="#ffffffff" />
+            <ColorOption id="cyan" displayName="color_cyan" colors="#ff7cf7ff" />
+            <ColorOption id="mint" displayName="color_mint" colors="#ff8ff7b8" />
+            <ColorOption id="amber" displayName="color_amber" colors="#ffffd166" />
+            <ColorOption id="pink" displayName="color_pink" colors="#ffff85d8" />
+            <ColorOption id="green" displayName="color_green" colors="#ff9cff57" />
+        </ColorConfiguration>
+    </UserConfigurations>
+
+    <Scene backgroundColor="#ff000000">
+        <!-- Top Digital Clock (Interactive: soft white pill; Ambient/AOD: inverted AMOLED accent on pure black) -->
+        <DigitalClock x="115" y="22" width="220" height="58">
+            <TimeText x="0" y="0" width="220" height="58" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
+                <Variant mode="AMBIENT" target="alpha" value="0" />
+                <Font family="SYNC_TO_DEVICE" size="42" weight="BOLD" color="#fff2fbf8" />
+            </TimeText>
+            <TimeText x="0" y="0" width="220" height="58" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="0">
+                <Variant mode="AMBIENT" target="alpha" value="255" />
+                <Font family="SYNC_TO_DEVICE" size="42" weight="NORMAL" color="[CONFIGURATION.aodColor.0]" />
+            </TimeText>
+        </DigitalClock>
+
+        <!-- Slot 1: Center Live Handheld LCD Display
+             Interactive mode: crisp full-color LCD from BrickLcdComplicationService (tap to open full app)
+             Always-On Display (AMBIENT): pure #000000 AMOLED black with inverted active pixels tinted to aodColor -->
+        <ComplicationSlot
+            slotId="1"
+            x="65"
+            y="88"
+            width="320"
+            height="248"
+            supportedTypes="SMALL_IMAGE EMPTY"
+            displayName="slot_lcd_name"
+            isCustomizable="FALSE">
+            <DefaultProviderPolicy
+                primaryProvider="com.brickemupy.android/com.brickemupy.wear.BrickLcdComplicationService"
+                primaryProviderType="SMALL_IMAGE"
+                defaultSystemProvider="EMPTY"
+                defaultSystemProviderType="EMPTY" />
+            <BoundingRoundBox x="0" y="0" width="320" height="248" cornerRadius="20" />
+            <Complication type="SMALL_IMAGE">
+                <PartImage x="0" y="0" width="320" height="248" alpha="255">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Image resource="[COMPLICATION.SMALL_IMAGE]" />
+                </PartImage>
+                <PartImage x="0" y="0" width="320" height="248" alpha="0" tintColor="[CONFIGURATION.aodColor.0]">
+                    <Variant mode="AMBIENT" target="alpha" value="255" />
+                    <Image resource="[COMPLICATION.SMALL_IMAGE_AMBIENT]" />
+                </PartImage>
+            </Complication>
+        </ComplicationSlot>
+
+        <!-- Interactive Bottom Rim Buttons: A (Left), B (Center), C (Right) — hidden in AMOLED AOD -->
+        <ComplicationSlot
+            slotId="2"
+            x="84"
+            y="348"
+            width="84"
+            height="62"
+            supportedTypes="SHORT_TEXT EMPTY"
+            displayName="slot_btn_a_name"
+            isCustomizable="FALSE">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <DefaultProviderPolicy
+                primaryProvider="com.brickemupy.android/com.brickemupy.wear.BrickButtonAComplicationService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="EMPTY"
+                defaultSystemProviderType="EMPTY" />
+            <BoundingRoundBox x="0" y="0" width="84" height="62" cornerRadius="31" />
+            <Complication type="SHORT_TEXT">
+                <PartDraw x="0" y="0" width="84" height="62">
+                    <RoundRectangle x="2" y="2" width="80" height="58" cornerRadiusX="29" cornerRadiusY="29">
+                        <Fill color="#cc1f2c29" />
+                    </RoundRectangle>
+                </PartDraw>
+                <PartText x="0" y="14" width="84" height="36">
+                    <Text align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="26" weight="BOLD" color="#ff8ff7e4">
+                            <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+
+        <ComplicationSlot
+            slotId="3"
+            x="183"
+            y="358"
+            width="84"
+            height="62"
+            supportedTypes="SHORT_TEXT EMPTY"
+            displayName="slot_btn_b_name"
+            isCustomizable="FALSE">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <DefaultProviderPolicy
+                primaryProvider="com.brickemupy.android/com.brickemupy.wear.BrickButtonBComplicationService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="EMPTY"
+                defaultSystemProviderType="EMPTY" />
+            <BoundingRoundBox x="0" y="0" width="84" height="62" cornerRadius="31" />
+            <Complication type="SHORT_TEXT">
+                <PartDraw x="0" y="0" width="84" height="62">
+                    <RoundRectangle x="2" y="2" width="80" height="58" cornerRadiusX="29" cornerRadiusY="29">
+                        <Fill color="#cc243832" />
+                    </RoundRectangle>
+                </PartDraw>
+                <PartText x="0" y="14" width="84" height="36">
+                    <Text align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="26" weight="BOLD" color="#ff7cffb2">
+                            <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+
+        <ComplicationSlot
+            slotId="4"
+            x="282"
+            y="348"
+            width="84"
+            height="62"
+            supportedTypes="SHORT_TEXT EMPTY"
+            displayName="slot_btn_c_name"
+            isCustomizable="FALSE">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <DefaultProviderPolicy
+                primaryProvider="com.brickemupy.android/com.brickemupy.wear.BrickButtonCComplicationService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="EMPTY"
+                defaultSystemProviderType="EMPTY" />
+            <BoundingRoundBox x="0" y="0" width="84" height="62" cornerRadius="31" />
+            <Complication type="SHORT_TEXT">
+                <PartDraw x="0" y="0" width="84" height="62">
+                    <RoundRectangle x="2" y="2" width="80" height="58" cornerRadiusX="29" cornerRadiusY="29">
+                        <Fill color="#cc1f2c29" />
+                    </RoundRectangle>
+                </PartDraw>
+                <PartText x="0" y="14" width="84" height="36">
+                    <Text align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="26" weight="BOLD" color="#ff8ff7e4">
+                            <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+    </Scene>
+</WatchFace>

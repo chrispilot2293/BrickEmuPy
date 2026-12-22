@@ -91,8 +91,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 28
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.5.0"
+        versionCode = 8
+        versionName = "1.5.1"
 
         ndk {
             // Python 3.10 on Chaquopy 17.2.0 supports both 32-bit and 64-bit Wear OS watches!
@@ -212,7 +212,8 @@ dependencies {
 
     implementation("androidx.wear.compose:compose-material3:1.5.6")
     implementation("androidx.wear.compose:compose-foundation:1.5.6")
-    implementation("androidx.wear.watchface:watchface:1.2.1")
+    implementation("androidx.wear:wear:1.3.0")
+    implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
 
     implementation("com.google.android.gms:play-services-wearable:19.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

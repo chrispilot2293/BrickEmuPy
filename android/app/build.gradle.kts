@@ -77,9 +77,11 @@ fun resolveBuildPython(): List<String> {
 val generatedWearResDir = layout.buildDirectory.dir("generated_wear_res")
 
 val embedWearCompanionApk by tasks.registering {
-    dependsOn(":wear:assembleRelease")
+    dependsOn(":wear:assembleRelease", ":wear-watchface:assembleRelease")
     val wearApkFile = project(":wear").layout.buildDirectory.file("outputs/apk/release/wear-release.apk")
+    val watchFaceApkFile = project(":wear-watchface").layout.buildDirectory.file("outputs/apk/release/wear-watchface-release.apk")
     inputs.file(wearApkFile)
+    inputs.file(watchFaceApkFile)
     outputs.dir(generatedWearResDir)
     doLast {
         val outRes = generatedWearResDir.get().asFile
@@ -89,11 +91,15 @@ val embedWearCompanionApk by tasks.registering {
         if (srcApk.exists()) {
             srcApk.copyTo(File(rawDir, "android_wear_micro_apk.apk"), overwrite = true)
         }
+        val wfApk = watchFaceApkFile.get().asFile
+        if (wfApk.exists()) {
+            wfApk.copyTo(File(rawDir, "brickemupy_watchface_wff.apk"), overwrite = true)
+        }
         File(xmlDir, "android_wear_micro_apk.xml").writeText(
             """<?xml version="1.0" encoding="utf-8"?>
 <wearableApp package="com.brickemupy.android">
-    <versionCode>7</versionCode>
-    <versionName>1.5.0</versionName>
+    <versionCode>8</versionCode>
+    <versionName>1.5.1</versionName>
     <rawPathResId>android_wear_micro_apk</rawPathResId>
 </wearableApp>
 """
@@ -109,8 +115,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.5.0"
+        versionCode = 8
+        versionName = "1.5.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

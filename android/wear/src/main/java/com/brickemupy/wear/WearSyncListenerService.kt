@@ -30,6 +30,8 @@ class WearSyncListenerService : WearableListenerService() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var lastComplicationRefreshMs = 0L
 
     override fun onChannelOpened(channel: ChannelClient.Channel) {
         if (channel.path != PATH_SYNC_BUNDLE) return
@@ -43,6 +45,7 @@ class WearSyncListenerService : WearableListenerService() {
                 val syncedId = store.unpackSyncedBundle(zipBytes)
                 if (syncedId != null) {
                     WearSyncBus.notifyBundleReceived(syncedId)
+                    BrickComplicationRefresher.requestLcdRefresh(applicationContext)
                 }
             }
         }
@@ -51,6 +54,16 @@ class WearSyncListenerService : WearableListenerService() {
     override fun onMessageReceived(messageEvent: MessageEvent) {
         if (messageEvent.path == PATH_LIVE_VRAM && messageEvent.data.isNotEmpty()) {
             WearSyncBus.notifyLiveVram(messageEvent.data)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastComplicationRefreshMs > 900L) {
+                lastComplicationRefreshMs = now
+                val copy = messageEvent.data.copyOf()
+                scope.launch {
+                    val store = WearSyncedStore(applicationContext)
+                    store.activeGameId?.let { id -> store.saveLastVram(id, copy) }
+                    BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                }
+            }
         }
     }
 }

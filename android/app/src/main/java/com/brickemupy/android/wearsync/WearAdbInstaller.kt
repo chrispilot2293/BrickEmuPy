@@ -279,7 +279,7 @@ class WearAdbInstaller(private val context: Context) {
             }
 
             // 2. Run pm install -r on the watch
-            onProgress(AdbInstallProgress("Installing", 0.85f, "Installing BrickEmuPy on watch (this takes 10–25 seconds)…"))
+            onProgress(AdbInstallProgress("Installing", 0.80f, "Installing BrickEmuPy Watch App (10–25 seconds)…"))
             val installOut = runShellCommand(
                 manager,
                 "pm install -r -g $REMOTE_APK_PATH; rc=\$?; rm -f $REMOTE_APK_PATH; echo __EXIT__:\$rc"
@@ -293,7 +293,24 @@ class WearAdbInstaller(private val context: Context) {
                 )
             }
 
-            // 3. Auto-launch BrickEmuPy on the watch!
+            // 3. Also install the embedded Watch Face Format (WFF v2) Watch Face APK & clear stopped state
+            // so "BrickEmuPy Live" appears immediately in the Pixel Watch / Wear OS 5–6 Watch Face picker!
+            val watchFaceApk = extractEmbeddedWatchFaceApk()
+            var watchFaceInstalled = false
+            if (watchFaceApk != null) {
+                onProgress(AdbInstallProgress("Watch Face", 0.90f, "Installing BrickEmuPy Live WFF Watch Face…"))
+                val remoteWfPath = "/data/local/tmp/brickemupy-watchface.apk"
+                runCatching {
+                    pushFileViaAdbSync(manager, watchFaceApk, remoteWfPath) {}
+                    val wfOut = runShellCommand(
+                        manager,
+                        "pm install -r $remoteWfPath; rc=\$?; rm -f $remoteWfPath; pm unstop com.brickemupy.watchface 2>/dev/null || cmd package unstop com.brickemupy.watchface 2>/dev/null; echo __EXIT__:\$rc"
+                    )
+                    watchFaceInstalled = wfOut.contains("Success", ignoreCase = true) || wfOut.contains("__EXIT__:0")
+                }
+            }
+
+            // 4. Auto-launch BrickEmuPy on the watch!
             onProgress(AdbInstallProgress("Launching", 0.96f, "Opening BrickEmuPy on your watch…"))
             runCatching {
                 runShellCommand(
@@ -302,8 +319,13 @@ class WearAdbInstaller(private val context: Context) {
                 )
             }
 
-            onProgress(AdbInstallProgress("Done", 1.0f, "BrickEmuPy Wear OS installed & launched!"))
-            Result.success("BrickEmuPy Wear OS companion installed & launched on $cleanHost! You can turn off Wireless debugging on your watch now.")
+            val wfNote = if (watchFaceInstalled) {
+                " BrickEmuPy Live Watch Face was also installed — long-press your watch face → Add to select it."
+            } else {
+                ""
+            }
+            onProgress(AdbInstallProgress("Done", 1.0f, "BrickEmuPy Wear OS & Watch Face installed!"))
+            Result.success("BrickEmuPy Wear OS companion installed & launched on $cleanHost!$wfNote You can turn off Wireless debugging on your watch now.")
         } catch (t: Throwable) {
             Result.failure(
                 IOException("Wireless ADB install failed: ${t.message ?: t.javaClass.simpleName}", t)
@@ -319,6 +341,17 @@ class WearAdbInstaller(private val context: Context) {
         if (resId == 0) return null
         val outDir = File(context.cacheDir, "wear_adb_stage").apply { mkdirs() }
         val outFile = File(outDir, "brickemupy-wear.apk")
+        context.resources.openRawResource(resId).use { input ->
+            outFile.outputStream().use { output -> input.copyTo(output) }
+        }
+        return if (outFile.exists() && outFile.length() > 1024L) outFile else null
+    }
+
+    private fun extractEmbeddedWatchFaceApk(): File? {
+        val resId = context.resources.getIdentifier("brickemupy_watchface_wff", "raw", context.packageName)
+        if (resId == 0) return null
+        val outDir = File(context.cacheDir, "wear_adb_stage").apply { mkdirs() }
+        val outFile = File(outDir, "brickemupy-watchface.apk")
         context.resources.openRawResource(resId).use { input ->
             outFile.outputStream().use { output -> input.copyTo(output) }
         }
