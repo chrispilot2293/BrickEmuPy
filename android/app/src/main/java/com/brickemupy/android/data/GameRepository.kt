@@ -1,0 +1,454 @@
+package com.brickemupy.android.data
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
+import com.brickemupy.android.model.BrickButtonDef
+import com.brickemupy.android.model.BrickDisplayDefaults
+import com.brickemupy.android.model.BrickGameEntry
+import com.brickemupy.android.model.GameNameFormatter
+import com.brickemupy.android.renderer.BrickSvgScene
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.io.File
+import java.io.InputStream
+
+data class PreparedGameSession(
+    val entry: BrickGameEntry,
+    val resolvedConfigJson: String,
+    val svgScene: BrickSvgScene
+)
+
+/**
+ * Discovers bundled BrickEmuPy games, SAF system-folder games, and user-imported .brick / ROM files.
+ * Handles case-insensitive asset resolution (e.g. Apollo2in1.bin -> apollo2in1.bin) and EEPROM save paths.
+ */
+class GameRepository(private val context: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val bundledAssetsDir = "bricks"
+    private val importedDir: File get() = File(context.filesDir, "imported_games").apply { mkdirs() }
+    private val userRomsDir: File get() = File(context.filesDir, "user_roms").apply { mkdirs() }
+    private val extractedRomsDir: File get() = File(context.cacheDir, "extracted_roms").apply { mkdirs() }
+    private val savesDir: File get() = File(context.filesDir, "saves").apply { mkdirs() }
+
+    private var cachedBundledFileMap: Map<String, String>? = null
+
+    private fun getBundledAssetMap(): Map<String, String> {
+        cachedBundledFileMap?.let { return it }
+        val files = context.assets.list(bundledAssetsDir) ?: emptyArray()
+        val map = LinkedHashMap<String, String>(files.size)
+        for (f in files) {
+            map[f.lowercase()] = f
+        }
+        cachedBundledFileMap = map
+        return map
+    }
+
+    private fun findBundledAsset(rawPath: String?): String? {
+        if (rawPath.isNullOrBlank()) return null
+        val fileName = rawPath.substringAfterLast('/').substringAfterLast('\\')
+        return getBundledAssetMap()[fileName.lowercase()]
+    }
+
+    private fun listSafFiles(treeUriString: String?): Map<String, DocumentFile> {
+        if (treeUriString.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val treeUri = Uri.parse(treeUriString)
+            val root = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyMap()
+            val map = LinkedHashMap<String, DocumentFile>()
+            fun scan(dir: DocumentFile, depth: Int) {
+                if (depth > 2) return
+                for (child in dir.listFiles()) {
+                    val name = child.name ?: continue
+                    if (child.isDirectory) {
+                        scan(child, depth + 1)
+                    } else {
+                        map[name.lowercase()] = child
+                    }
+                }
+            }
+            scan(root, 0)
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun loadCatalog(prefs: AppPreferencesState): List<BrickGameEntry> = withContext(Dispatchers.IO) {
+        val results = mutableListOf<BrickGameEntry>()
+        val seenIds = mutableSetOf<String>()
+        val bundledMap = getBundledAssetMap()
+        val safMap = listSafFiles(prefs.systemFolderUri)
+
+        // 1. User-imported .brick files stored locally
+        importedDir.listFiles { f -> f.extension.equals("brick", ignoreCase = true) }
+            ?.sortedBy { it.name.lowercase() }
+            ?.forEach { file ->
+                runCatching {
+                    val text = file.readText()
+                    parseBrickEntry(
+                        jsonText = text,
+                        fileName = file.name,
+                        isImported = true,
+                        sourceUri = file.absolutePath,
+                        bundledMap = bundledMap,
+                        safMap = safMap,
+                        prefs = prefs
+                    )
+                }.getOrNull()?.let { entry ->
+                    if (seenIds.add(entry.id)) results.add(entry)
+                }
+            }
+
+        // 2. .brick files discovered inside user's linked SAF System Folder
+        safMap.values
+            .filter { (it.name ?: "").endsWith(".brick", ignoreCase = true) }
+            .sortedBy { (it.name ?: "").lowercase() }
+            .forEach { doc ->
+                runCatching {
+                    val text = context.contentResolver.openInputStream(doc.uri)?.bufferedReader()?.use { it.readText() }
+                        ?: return@runCatching null
+                    parseBrickEntry(
+                        jsonText = text,
+                        fileName = doc.name ?: "custom.brick",
+                        isImported = true,
+                        sourceUri = doc.uri.toString(),
+                        bundledMap = bundledMap,
+                        safMap = safMap,
+                        prefs = prefs
+                    )
+                }.getOrNull()?.let { entry ->
+                    if (seenIds.add(entry.id)) results.add(entry)
+                }
+            }
+
+        // 3. All 74 bundled BrickEmuPy .brick configs
+        bundledMap.values
+            .filter { it.endsWith(".brick", ignoreCase = true) }
+            .sortedBy { it.lowercase() }
+            .forEach { assetName ->
+                runCatching {
+                    val text = context.assets.open("$bundledAssetsDir/$assetName")
+                        .bufferedReader().use { it.readText() }
+                    parseBrickEntry(
+                        jsonText = text,
+                        fileName = assetName,
+                        isImported = false,
+                        sourceUri = null,
+                        bundledMap = bundledMap,
+                        safMap = safMap,
+                        prefs = prefs
+                    )
+                }.getOrNull()?.let { entry ->
+                    if (seenIds.add(entry.id)) results.add(entry)
+                }
+            }
+
+        results.sortedWith(
+            compareByDescending<BrickGameEntry> { it.isImported }
+                .thenByDescending { it.isPlayable }
+                .thenBy { it.displayName.lowercase() }
+        )
+    }
+
+    private fun parseBrickEntry(
+        jsonText: String,
+        fileName: String,
+        isImported: Boolean,
+        sourceUri: String?,
+        bundledMap: Map<String, String>,
+        safMap: Map<String, DocumentFile>,
+        prefs: AppPreferencesState
+    ): BrickGameEntry {
+        val root = json.parseToJsonElement(jsonText).jsonObject
+        val id = root["id"]?.jsonPrimitive?.content ?: fileName.removeSuffix(".brick")
+        val core = root["core"]?.jsonPrimitive?.content ?: "UNKNOWN"
+        val clockHz = root["clock"]?.jsonPrimitive?.longOrNull ?: 512000L
+        val facePath = root["face_path"]?.jsonPrimitive?.content ?: ""
+        val credits = root["credits"]?.jsonPrimitive?.content ?: ""
+
+        val maskOpts = root["mask_options"]?.jsonObject
+        val romPathRaw = maskOpts?.get("rom_path")?.jsonPrimitive?.content
+        val soundRomPathRaw = maskOpts?.get("sound_rom_path")?.jsonPrimitive?.content
+
+        val romKey = romPathRaw?.substringAfterLast('/')?.substringAfterLast('\\')?.lowercase()
+        val hasBundledRom = romKey != null && bundledMap.containsKey(romKey)
+
+        val overridePath = prefs.romOverrides[id]
+        val hasOverrideFile = !overridePath.isNullOrBlank() && File(overridePath).exists()
+        val hasSafRom = romKey != null && safMap.containsKey(romKey)
+        val hasImportedLocalRom = romKey != null && File(importedDir, romKey).exists()
+        val hasExternalRom = hasOverrideFile || hasSafRom || hasImportedLocalRom
+
+        val buttons = mutableListOf<BrickButtonDef>()
+        root["buttons"]?.jsonObject?.forEach { (btnName, btnVal) ->
+            val hotKeys = btnVal.jsonObject["hot_keys"]?.jsonArray
+                ?.mapNotNull { it.jsonPrimitive.intOrNull } ?: emptyList()
+            buttons.add(BrickButtonDef(btnName, hotKeys))
+        }
+
+        val displayObj = root["display"]?.jsonObject
+        val displayDefaults = BrickDisplayDefaults(
+            motionBlur = displayObj?.get("motion_blur")?.jsonPrimitive?.floatOrNull ?: 0.6f,
+            ghostSegments = displayObj?.get("ghost_segments")?.jsonPrimitive?.floatOrNull ?: 0.02f,
+            shadow = displayObj?.get("shadow")?.jsonPrimitive?.floatOrNull ?: 5f
+        )
+
+        val svgOutputs = root["peripherals"]?.jsonObject
+            ?.get("svg_output")?.jsonObject?.keys?.toList() ?: emptyList()
+
+        return BrickGameEntry(
+            id = id,
+            fileName = fileName,
+            displayName = GameNameFormatter.formatTitle(fileName),
+            core = core,
+            clockHz = clockHz,
+            category = GameNameFormatter.categorize(fileName, isImported),
+            credits = credits,
+            facePathRaw = facePath,
+            romPathRaw = romPathRaw,
+            soundRomPathRaw = soundRomPathRaw,
+            hasBundledRom = hasBundledRom,
+            hasExternalRom = hasExternalRom,
+            isImported = isImported,
+            sourceUri = sourceUri,
+            buttons = buttons,
+            displayDefaults = displayDefaults,
+            svgOutputElements = svgOutputs,
+            rawConfigJson = root
+        )
+    }
+
+    /**
+     * Copies a user-selected file (via SAF OpenDocument) into app storage.
+     */
+    suspend fun importUserRomForGame(gameId: String, uri: Uri, isSoundRom: Boolean): String = withContext(Dispatchers.IO) {
+        val ext = if (isSoundRom) "srom" else "bin"
+        val safeId = gameId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val dest = File(userRomsDir, "${safeId}_${if (isSoundRom) "sound" else "main"}.$ext")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { out -> input.copyTo(out) }
+        } ?: throw IllegalStateException("Cannot read selected file from system storage")
+        dest.absolutePath
+    }
+
+    /**
+     * Imports a user-selected .brick, .svg, .bin, or .srom file from SAF into imported_games/.
+     * Returns the parsed BrickGameEntry if it was a .brick file, or null if it was a supporting asset/ROM.
+     */
+    suspend fun importDocumentFile(uri: Uri, prefs: AppPreferencesState): BrickGameEntry? = withContext(Dispatchers.IO) {
+        val name = queryDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.brick"
+        val dest = File(importedDir, name)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { out -> input.copyTo(out) }
+        } ?: throw IllegalStateException("Unable to open selected document")
+
+        if (name.endsWith(".brick", ignoreCase = true)) {
+            val bundledMap = getBundledAssetMap()
+            val safMap = listSafFiles(prefs.systemFolderUri)
+            parseBrickEntry(
+                jsonText = dest.readText(),
+                fileName = name,
+                isImported = true,
+                sourceUri = dest.absolutePath,
+                bundledMap = bundledMap,
+                safMap = safMap,
+                prefs = prefs
+            )
+        } else {
+            null
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    /**
+     * Resolves all ROMs, EEPROM save paths, and parses the SVG faceplate into a ready-to-run session.
+     */
+    suspend fun prepareSession(
+        entry: BrickGameEntry,
+        prefs: AppPreferencesState
+    ): PreparedGameSession = withContext(Dispatchers.Default) {
+        val rawObj = entry.rawConfigJson
+            ?: throw IllegalStateException("Game configuration is missing")
+        val safMap = withContext(Dispatchers.IO) { listSafFiles(prefs.systemFolderUri) }
+
+        // 1. Resolve SVG faceplate text
+        val svgText = withContext(Dispatchers.IO) {
+            readTextResource(entry.facePathRaw, safMap)
+        } ?: throw IllegalStateException("Faceplate SVG not found: ${entry.facePathRaw}")
+
+        // 2. Resolve main ROM & optional sound ROM into real filesystem paths for Python cores
+        val resolvedRomPath = entry.romPathRaw?.let { rawRom ->
+            withContext(Dispatchers.IO) {
+                resolveBinaryToFilePath(
+                    rawPath = rawRom,
+                    overridePath = prefs.romOverrides[entry.id],
+                    safMap = safMap
+                )
+            } ?: throw MissingRomException(
+                gameEntry = entry,
+                missingFileName = rawRom.substringAfterLast('/').substringAfterLast('\\')
+            )
+        }
+
+        val resolvedSoundRomPath = entry.soundRomPathRaw?.let { rawSrom ->
+            withContext(Dispatchers.IO) {
+                resolveBinaryToFilePath(
+                    rawPath = rawSrom,
+                    overridePath = prefs.soundRomOverrides[entry.id],
+                    safMap = safMap
+                )
+            }
+        }
+
+        // 3. Rewrite mask_options & peripherals (EEPROM path) cleanly in config JSON
+        val rewrittenObj = buildJsonObject {
+            for ((k, v) in rawObj) {
+                when (k) {
+                    "mask_options" -> {
+                        val mo = v.jsonObject
+                        put("mask_options", buildJsonObject {
+                            for ((mk, mv) in mo) {
+                                when {
+                                    mk == "rom_path" && resolvedRomPath != null ->
+                                        put(mk, JsonPrimitive(resolvedRomPath))
+                                    mk == "sound_rom_path" && resolvedSoundRomPath != null ->
+                                        put(mk, JsonPrimitive(resolvedSoundRomPath))
+                                    else -> put(mk, mv)
+                                }
+                            }
+                        })
+                    }
+                    "peripherals" -> {
+                        val periphs = v.jsonObject
+                        put("peripherals", buildJsonObject {
+                            for ((pk, pv) in periphs) {
+                                if (pk == "HT24LCXX") {
+                                    val eepromObj = pv.jsonObject
+                                    val safeId = entry.id.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                                    val eepromFile = File(savesDir, "${safeId}_eeprom.bin")
+                                    put(pk, buildJsonObject {
+                                        for ((ek, ev) in eepromObj) {
+                                            if (ek == "path") {
+                                                put(ek, JsonPrimitive(eepromFile.absolutePath))
+                                            } else {
+                                                put(ek, ev)
+                                            }
+                                        }
+                                    })
+                                } else {
+                                    put(pk, pv)
+                                }
+                            }
+                        })
+                    }
+                    "disasm_roots" -> {
+                        // Skip large disassembly tables on Android runtime for instant startup
+                    }
+                    else -> put(k, v)
+                }
+            }
+        }
+
+        val scene = BrickSvgScene.parse(
+            rawSvgXml = svgText,
+            buttonIds = entry.buttons.map { it.name }.toSet(),
+            svgOutputIds = entry.svgOutputElements.toSet()
+        )
+
+        PreparedGameSession(
+            entry = entry,
+            resolvedConfigJson = rewrittenObj.toString(),
+            svgScene = scene
+        )
+    }
+
+    private fun readTextResource(rawPath: String, safMap: Map<String, DocumentFile>): String? {
+        val fileName = rawPath.substringAfterLast('/').substringAfterLast('\\')
+        val lower = fileName.lowercase()
+
+        // Priority 1: imported_games/
+        importedDir.listFiles()?.firstOrNull { it.name.equals(fileName, ignoreCase = true) }?.let {
+            return it.readText()
+        }
+        // Priority 2: user's linked SAF System Folder
+        safMap[lower]?.let { doc ->
+            context.contentResolver.openInputStream(doc.uri)?.bufferedReader()?.use { return it.readText() }
+        }
+        // Priority 3: bundled assets/bricks/
+        findBundledAsset(rawPath)?.let { assetName ->
+            context.assets.open("$bundledAssetsDir/$assetName").bufferedReader().use { return it.readText() }
+        }
+        return null
+    }
+
+    private fun resolveBinaryToFilePath(
+        rawPath: String,
+        overridePath: String?,
+        safMap: Map<String, DocumentFile>
+    ): String? {
+        // Priority 1: explicit per-game user-picked ROM override
+        if (!overridePath.isNullOrBlank()) {
+            val f = File(overridePath)
+            if (f.exists() && f.length() > 0L) return f.absolutePath
+        }
+
+        val fileName = rawPath.substringAfterLast('/').substringAfterLast('\\')
+        val lower = fileName.lowercase()
+
+        // Priority 2: local imported_games/
+        importedDir.listFiles()?.firstOrNull { it.name.equals(fileName, ignoreCase = true) }?.let {
+            return it.absolutePath
+        }
+
+        // Priority 3: SAF System Folder (cached into extractedRomsDir for Python open())
+        safMap[lower]?.let { doc ->
+            val target = File(extractedRomsDir, "saf_${doc.name ?: lower}")
+            context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                copyStreamToFile(input, target)
+            }
+            if (target.exists() && target.length() > 0L) return target.absolutePath
+        }
+
+        // Priority 4: bundled APK assets/bricks/ (case-insensitive)
+        findBundledAsset(rawPath)?.let { assetName ->
+            val target = File(extractedRomsDir, assetName)
+            if (!target.exists() || target.length() == 0L) {
+                context.assets.open("$bundledAssetsDir/$assetName").use { input ->
+                    copyStreamToFile(input, target)
+                }
+            }
+            return target.absolutePath
+        }
+
+        return null
+    }
+
+    private fun copyStreamToFile(input: InputStream, dest: File) {
+        dest.parentFile?.mkdirs()
+        dest.outputStream().use { out -> input.copyTo(out) }
+    }
+}
+
+class MissingRomException(
+    val gameEntry: BrickGameEntry,
+    val missingFileName: String
+) : Exception("ROM file required: $missingFileName")

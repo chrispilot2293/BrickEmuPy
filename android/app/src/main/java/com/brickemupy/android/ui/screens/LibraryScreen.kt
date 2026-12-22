@@ -1,0 +1,398 @@
+package com.brickemupy.android.ui.screens
+
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.brickemupy.android.model.BrickGameEntry
+import com.brickemupy.android.model.GameCategory
+import com.brickemupy.android.ui.EmulatorUiState
+import com.brickemupy.android.ui.EmulatorViewModel
+
+@Composable
+fun LibraryScreen(
+    uiState: EmulatorUiState,
+    viewModel: EmulatorViewModel,
+    onOpenDocumentPicker: () -> Unit,
+    onOpenFolderPicker: () -> Unit,
+    onPickRomForGame: (BrickGameEntry, Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf(GameCategory.ALL) }
+    var onlyPlayable by remember { mutableStateOf(false) }
+
+    val filteredGames = remember(uiState.catalog, query, selectedCategory, onlyPlayable) {
+        val q = query.trim().lowercase()
+        uiState.catalog.filter { g ->
+            val catOk = selectedCategory == GameCategory.ALL || g.category == selectedCategory
+            val playableOk = !onlyPlayable || g.isPlayable
+            val queryOk = q.isEmpty() ||
+                g.displayName.lowercase().contains(q) ||
+                g.core.lowercase().contains(q) ||
+                g.fileName.lowercase().contains(q)
+            catOk && playableOk && queryOk
+        }
+    }
+
+    val playableCount = remember(uiState.catalog) { uiState.catalog.count { it.isPlayable } }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column {
+                Text(
+                    text = "Handheld Library",
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                Text(
+                    text = "$playableCount ready to play • ${uiState.catalog.size} total handhelds",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // System Files Selector (Android SAF) Expressive Card
+        item {
+            Card(
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                )
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderShared,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "System Files & ROM Access",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Import .brick configs, .svg faceplates, or link a device folder with your ROMs (.bin / .srom).",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onOpenDocumentPicker,
+                            modifier = Modifier.weight(1f),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open File", maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenFolderPicker,
+                            modifier = Modifier.weight(1f),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Link Folder", maxLines = 1)
+                        }
+                    }
+
+                    uiState.prefs.systemFolderUri?.let { uriStr ->
+                        val friendlyFolder = remember(uriStr) {
+                            runCatching {
+                                Uri.parse(uriStr).lastPathSegment?.substringAfter(':') ?: uriStr
+                            }.getOrDefault(uriStr)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Linked: $friendlyFolder",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { viewModel.clearSystemFolder() },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LinkOff,
+                                        contentDescription = "Unlink folder",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Search Bar
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                singleLine = true,
+                placeholder = { Text("Search handhelds, virtual pets, or MCU cores…") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        }
+                    }
+                }
+            )
+        }
+
+        // Expressive Filter Chips
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = onlyPlayable,
+                        onClick = { onlyPlayable = !onlyPlayable },
+                        label = { Text("Ready Only") },
+                        leadingIcon = if (onlyPlayable) {
+                            { Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null
+                    )
+                }
+                items(GameCategory.entries) { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = { Text(cat.displayName) }
+                    )
+                }
+            }
+        }
+
+        // Game Cards
+        items(filteredGames, key = { it.id + "_" + it.fileName }) { game ->
+            val isActive = uiState.activeGame?.id == game.id
+            GameLibraryCard(
+                game = game,
+                isActive = isActive,
+                onPlay = { viewModel.loadGame(game) },
+                onAttachRom = { onPickRomForGame(game, false) }
+            )
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun GameLibraryCard(
+    game: BrickGameEntry,
+    isActive: Boolean,
+    onPlay: () -> Unit,
+    onAttachRom: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    ElevatedCard(
+        onClick = { if (game.isPlayable) onPlay() else onAttachRom() },
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (isActive) cs.secondaryContainer.copy(alpha = 0.65f) else cs.surfaceContainerLow
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = game.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isActive) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = cs.primary
+                        ) {
+                            Text(
+                                text = "PLAYING",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = cs.surfaceContainerHighest
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Memory,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = cs.primary
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = game.core,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (game.isPlayable) {
+                            cs.primaryContainer.copy(alpha = 0.7f)
+                        } else {
+                            cs.tertiaryContainer.copy(alpha = 0.7f)
+                        }
+                    ) {
+                        Text(
+                            text = if (game.isPlayable) "Ready" else "Needs ROM",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = if (game.isPlayable) cs.onPrimaryContainer else cs.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "${game.buttons.size} btns",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+
+                if (game.credits.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = game.credits,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(10.dp))
+
+            if (game.isPlayable) {
+                FilledTonalButton(
+                    onClick = onPlay,
+                    shape = MaterialTheme.shapes.large,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Play")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onAttachRom,
+                    shape = MaterialTheme.shapes.large,
+                    border = BorderStroke(1.5.dp, cs.tertiary),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("ROM")
+                }
+            }
+        }
+    }
+}

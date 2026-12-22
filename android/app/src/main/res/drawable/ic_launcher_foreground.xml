@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Classic BrickEmuPy LCD square-in-square icon -->
+    <path
+        android:fillColor="#0B4840"
+        android:pathData="M28,28h52v52h-52z M35,35v38h38v-38z"
+        android:fillType="evenOdd" />
+    <path
+        android:fillColor="#0B4840"
+        android:pathData="M41,41h26v26h-26z" />
+</vector>

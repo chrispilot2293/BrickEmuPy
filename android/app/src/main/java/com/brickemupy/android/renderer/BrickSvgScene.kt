@@ -1,0 +1,625 @@
+package com.brickemupy.android.renderer
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import androidx.core.graphics.PathParser
+import com.caverock.androidsvg.SVG
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Single geometric primitive inside an LCD segment (filled path, stroked path, rect, circle, etc.).
+ */
+data class SegmentPrimitive(
+    val path: Path,
+    val hasFill: Boolean,
+    val hasStroke: Boolean,
+    val strokeWidth: Float,
+    val strokeCap: Paint.Cap,
+    val strokeJoin: Paint.Join
+)
+
+/**
+ * One LCD segment mapped to (ramByte, ramBit) in emulator VRAM.
+ */
+class LcdSegment(
+    val ramByte: Int,
+    val ramBit: Int,
+    val primitives: List<SegmentPrimitive>,
+    var currentOpacity: Float = 0f
+)
+
+/**
+ * Faceplate interactive button region parsed from SVG element IDs.
+ */
+data class FaceplateButtonBounds(
+    val buttonId: String,
+    val bounds: RectF
+)
+
+/**
+ * Complete parsed handheld SVG scene ready for 60 FPS GPU-accelerated LCD rendering.
+ */
+class BrickSvgScene(
+    val viewBoxWidth: Float,
+    val viewBoxHeight: Float,
+    val originalSvgXml: String,
+    val bodyTemplateSvgXml: String,
+    val overlaySvgXml: String?,
+    val svgOutputXmls: Map<String, String>,
+    val segments: List<LcdSegment>,
+    val buttonBounds: List<FaceplateButtonBounds>,
+    val hasReflectorElement: Boolean
+) {
+    private var cachedBodyBitmap: Bitmap? = null
+    private var cachedReflectorKey: String? = null
+    private var cachedOverlayBitmap: Bitmap? = null
+    private val cachedOutputBitmaps = mutableMapOf<String, Bitmap>()
+
+    fun getBodyBitmap(targetWidth: Int, useCustomReflector: Boolean, reflectorColor: Int): Bitmap? {
+        val key = "${targetWidth}_${useCustomReflector}_${reflectorColor}"
+        if (cachedBodyBitmap != null && cachedReflectorKey == key) {
+            return cachedBodyBitmap
+        }
+        val svgXml = if (useCustomReflector && hasReflectorElement) {
+            recolorReflector(bodyTemplateSvgXml, reflectorColor)
+        } else {
+            bodyTemplateSvgXml
+        }
+        val bmp = renderSvgToBitmap(svgXml, viewBoxWidth, viewBoxHeight, targetWidth)
+        if (bmp != null) {
+            cachedBodyBitmap?.recycle()
+            cachedBodyBitmap = bmp
+            cachedReflectorKey = key
+        }
+        return cachedBodyBitmap
+    }
+
+    fun getOverlayBitmap(targetWidth: Int): Bitmap? {
+        val xml = overlaySvgXml ?: return null
+        cachedOverlayBitmap?.let {
+            if (it.width == targetWidth && !it.isRecycled) return it
+        }
+        val bmp = renderSvgToBitmap(xml, viewBoxWidth, viewBoxHeight, targetWidth)
+        if (bmp != null) {
+            cachedOverlayBitmap?.recycle()
+            cachedOverlayBitmap = bmp
+        }
+        return cachedOverlayBitmap
+    }
+
+    fun getOutputBitmap(elementId: String, targetWidth: Int): Bitmap? {
+        val xml = svgOutputXmls[elementId] ?: return null
+        cachedOutputBitmaps[elementId]?.let {
+            if (it.width == targetWidth && !it.isRecycled) return it
+        }
+        val bmp = renderSvgToBitmap(xml, viewBoxWidth, viewBoxHeight, targetWidth)
+        if (bmp != null) {
+            cachedOutputBitmaps[elementId]?.recycle()
+            cachedOutputBitmaps[elementId] = bmp
+        }
+        return cachedOutputBitmaps[elementId]
+    }
+
+    fun recycle() {
+        cachedBodyBitmap?.recycle()
+        cachedBodyBitmap = null
+        cachedOverlayBitmap?.recycle()
+        cachedOverlayBitmap = null
+        cachedOutputBitmaps.values.forEach { it.recycle() }
+        cachedOutputBitmaps.clear()
+    }
+
+    companion object {
+        private val SEGMENT_ID_REGEX = Regex("^(\\d+)_(\\d+)$")
+
+        /**
+         * Fixes minor SVG XML quirks (e.g. MiconKC32.svg missing xmlns:xlink).
+         */
+        fun sanitizeSvgXml(rawXml: String): String {
+            var xml = rawXml.trimStart('\uFEFF')
+            if (xml.contains("xlink:") && !xml.contains("xmlns:xlink")) {
+                xml = xml.replaceFirst("<svg ", "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\" ")
+            }
+            return xml
+        }
+
+        private fun recolorReflector(bodyXml: String, argbColor: Int): String {
+            val hex = String.format("#%06X", argbColor and 0xFFFFFF)
+            val tagRegex = Regex("<([a-zA-Z0-9:_-]+)([^>]*\\bid=\"reflector\"[^>]*)>")
+            val match = tagRegex.find(bodyXml) ?: return bodyXml
+            val tag = match.groupValues[1]
+            var attrs = match.groupValues[2]
+            attrs = if (attrs.contains(Regex("\\bfill=\"[^\"]*\""))) {
+                attrs.replace(Regex("\\bfill=\"[^\"]*\""), "fill=\"$hex\"")
+            } else {
+                "$attrs fill=\"$hex\""
+            }
+            return bodyXml.replaceRange(match.range, "<$tag$attrs>")
+        }
+
+        private fun renderSvgToBitmap(
+            svgXml: String,
+            vbW: Float,
+            vbH: Float,
+            targetWidth: Int
+        ): Bitmap? {
+            if (vbW <= 0f || vbH <= 0f || targetWidth <= 0) return null
+            return runCatching {
+                val svg = SVG.getFromString(svgXml)
+                val safeW = targetWidth.coerceIn(256, 2048)
+                val safeH = ((safeW * (vbH / vbW)).toInt()).coerceIn(256, 3072)
+                svg.documentWidth = safeW.toFloat()
+                svg.documentHeight = safeH.toFloat()
+                if (svg.documentViewBox == null) {
+                    svg.setDocumentViewBox(0f, 0f, vbW, vbH)
+                }
+                val bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                svg.renderToCanvas(canvas)
+                bmp
+            }.getOrNull()
+        }
+
+        /**
+         * Parses an upstream BrickEmuPy SVG faceplate into:
+         * 1. Pre-compiled native Android Paths for all LCD segments (0..255_0..7)
+         * 2. Clean body SVG XML (with LCD segments & overlay removed)
+         * 3. Optional overlay & peripheral svg_output XML fragments
+         * 4. Exact bounding boxes for all declared button IDs
+         */
+        fun parse(
+            rawSvgXml: String,
+            buttonIds: Set<String>,
+            svgOutputIds: Set<String>
+        ): BrickSvgScene {
+            val xml = sanitizeSvgXml(rawSvgXml)
+            val factory = XmlPullParserFactory.newInstance().apply {
+                isNamespaceAware = false
+            }
+            val parser = factory.newPullParser()
+            parser.setInput(StringReader(xml))
+
+            var viewBoxW = 1000f
+            var viewBoxH = 1500f
+            var hasReflector = false
+
+            val segments = mutableListOf<LcdSegment>()
+            val buttonRects = mutableMapOf<String, RectF>()
+
+            // Track active capture scopes
+            var activeSegmentDepth = -1
+            var activeSegmentByte = -1
+            var activeSegmentBit = -1
+            var activeSegmentPrimitives = mutableListOf<SegmentPrimitive>()
+
+            var activeButtonDepth = -1
+            var activeButtonId: String? = null
+
+            // XML reconstruction for body / overlay / svg_output
+            val bodyBuilder = StringBuilder(xml.length)
+            var skipBodyDepth = -1
+
+            var overlayDepth = -1
+            val overlayInnerBuilder = StringBuilder()
+
+            var activeOutputDepth = -1
+            var activeOutputId: String? = null
+            val outputInnerBuilders = mutableMapOf<String, StringBuilder>()
+
+            var defsDepth = -1
+            val defsBuilder = StringBuilder()
+
+            var svgOpenTagAttrs = ""
+
+            val matrixStack = ArrayDeque<Matrix>()
+            matrixStack.addLast(Matrix())
+
+            var depth = 0
+            var eventType = parser.eventType
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                when (eventType) {
+                    XmlPullParser.START_TAG -> {
+                        depth++
+                        val tagName = parser.name
+                        val attrs = LinkedHashMap<String, String>(parser.attributeCount)
+                        for (i in 0 until parser.attributeCount) {
+                            attrs[parser.getAttributeName(i)] = parser.getAttributeValue(i)
+                        }
+                        val id = attrs["id"] ?: ""
+
+                        if (depth == 1 && tagName == "svg") {
+                            val vb = attrs["viewBox"]?.trim()?.split(Regex("[\\s,]+"))
+                            if (vb != null && vb.size == 4) {
+                                viewBoxW = vb[2].toFloatOrNull() ?: viewBoxW
+                                viewBoxH = vb[3].toFloatOrNull() ?: viewBoxH
+                            } else {
+                                viewBoxW = attrs["width"]?.replace("px", "")?.toFloatOrNull() ?: viewBoxW
+                                viewBoxH = attrs["height"]?.replace("px", "")?.toFloatOrNull() ?: viewBoxH
+                            }
+                            svgOpenTagAttrs = buildAttrString(attrs)
+                        }
+
+                        if (id == "reflector") {
+                            hasReflector = true
+                        }
+
+                        // Compute cumulative transform matrix
+                        val parentMat = matrixStack.last()
+                        val localMat = Matrix(parentMat)
+                        attrs["transform"]?.let { t ->
+                            val parsed = parseTransform(t)
+                            localMat.preConcat(parsed)
+                        }
+                        matrixStack.addLast(localMat)
+
+                        // Capture <defs> so overlay & svg_output can reuse gradients/filters
+                        if (tagName == "defs" && defsDepth == -1) {
+                            defsDepth = depth
+                        }
+
+                        // Detect segment start
+                        val segMatch = if (activeSegmentDepth == -1) SEGMENT_ID_REGEX.matchEntire(id) else null
+                        if (segMatch != null) {
+                            val rByte = segMatch.groupValues[1].toIntOrNull()
+                            val rBit = segMatch.groupValues[2].toIntOrNull()
+                            if (rByte != null && rBit != null && rByte in 0..255 && rBit in 0..7) {
+                                activeSegmentDepth = depth
+                                activeSegmentByte = rByte
+                                activeSegmentBit = rBit
+                                activeSegmentPrimitives = mutableListOf()
+                                if (skipBodyDepth == -1) skipBodyDepth = depth
+                            }
+                        }
+
+                        // Detect overlay start
+                        if (id == "overlay" && overlayDepth == -1) {
+                            overlayDepth = depth
+                            if (skipBodyDepth == -1) skipBodyDepth = depth
+                        }
+
+                        // Detect svg_output start
+                        if (id in svgOutputIds && activeOutputDepth == -1) {
+                            activeOutputDepth = depth
+                            activeOutputId = id
+                            outputInnerBuilders[id] = StringBuilder()
+                            if (skipBodyDepth == -1) skipBodyDepth = depth
+                        }
+
+                        // Detect button element start
+                        if (id in buttonIds && activeButtonDepth == -1) {
+                            activeButtonDepth = depth
+                            activeButtonId = id
+                        }
+
+                        // Extract geometric primitives if inside a segment or button
+                        val needsGeometry = (activeSegmentDepth != -1) || (activeButtonDepth != -1)
+                        if (needsGeometry && tagName in SHAPE_TAGS) {
+                            val path = buildShapePath(tagName, attrs, localMat)
+                            if (path != null) {
+                                if (activeSegmentDepth != -1) {
+                                    val strokeAttr = attrs["stroke"]
+                                    val hasStroke = !strokeAttr.isNullOrBlank() && strokeAttr != "none"
+                                    val fillAttr = attrs["fill"]
+                                    val hasFill = when {
+                                        fillAttr == "none" -> false
+                                        !fillAttr.isNullOrBlank() -> true
+                                        hasStroke -> false
+                                        else -> true
+                                    }
+                                    val strokeWidth = attrs["stroke-width"]?.toFloatOrNull() ?: 1.5f
+                                    val cap = when (attrs["stroke-linecap"]) {
+                                        "round" -> Paint.Cap.ROUND
+                                        "square" -> Paint.Cap.SQUARE
+                                        else -> Paint.Cap.BUTT
+                                    }
+                                    val join = when (attrs["stroke-linejoin"]) {
+                                        "round" -> Paint.Join.ROUND
+                                        "bevel" -> Paint.Join.BEVEL
+                                        else -> Paint.Join.MITER
+                                    }
+                                    activeSegmentPrimitives.add(
+                                        SegmentPrimitive(
+                                            path = path,
+                                            hasFill = hasFill,
+                                            hasStroke = hasStroke,
+                                            strokeWidth = strokeWidth,
+                                            strokeCap = cap,
+                                            strokeJoin = join
+                                        )
+                                    )
+                                }
+                                if (activeButtonDepth != -1 && activeButtonId != null) {
+                                    val r = RectF()
+                                    path.computeBounds(r, true)
+                                    if (!r.isEmpty) {
+                                        val existing = buttonRects[activeButtonId!!]
+                                        if (existing == null) {
+                                            buttonRects[activeButtonId!!] = RectF(r)
+                                        } else {
+                                            existing.union(r)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Rebuild XML streams
+                        val openTag = "<$tagName${buildAttrString(attrs)}>"
+                        if (skipBodyDepth == -1) {
+                            bodyBuilder.append(openTag)
+                        }
+                        if (defsDepth != -1) {
+                            defsBuilder.append(openTag)
+                        }
+                        if (overlayDepth != -1) {
+                            overlayInnerBuilder.append(openTag)
+                        }
+                        if (activeOutputDepth != -1 && activeOutputId != null) {
+                            outputInnerBuilders[activeOutputId]?.append(openTag)
+                        }
+                    }
+
+                    XmlPullParser.TEXT -> {
+                        val text = parser.text
+                        if (!text.isNullOrBlank()) {
+                            val escaped = escapeXmlText(text)
+                            if (skipBodyDepth == -1) bodyBuilder.append(escaped)
+                            if (defsDepth != -1) defsBuilder.append(escaped)
+                            if (overlayDepth != -1) overlayInnerBuilder.append(escaped)
+                            if (activeOutputDepth != -1 && activeOutputId != null) {
+                                outputInnerBuilders[activeOutputId]?.append(escaped)
+                            }
+                        }
+                    }
+
+                    XmlPullParser.END_TAG -> {
+                        val tagName = parser.name
+                        val closeTag = "</$tagName>"
+
+                        if (skipBodyDepth == -1) {
+                            bodyBuilder.append(closeTag)
+                        }
+                        if (defsDepth != -1) {
+                            defsBuilder.append(closeTag)
+                            if (depth == defsDepth) defsDepth = -1
+                        }
+                        if (overlayDepth != -1) {
+                            overlayInnerBuilder.append(closeTag)
+                            if (depth == overlayDepth) overlayDepth = -1
+                        }
+                        if (activeOutputDepth != -1 && activeOutputId != null) {
+                            outputInnerBuilders[activeOutputId]?.append(closeTag)
+                            if (depth == activeOutputDepth) {
+                                activeOutputDepth = -1
+                                activeOutputId = null
+                            }
+                        }
+
+                        if (depth == activeSegmentDepth) {
+                            if (activeSegmentPrimitives.isNotEmpty()) {
+                                segments.add(
+                                    LcdSegment(
+                                        ramByte = activeSegmentByte,
+                                        ramBit = activeSegmentBit,
+                                        primitives = activeSegmentPrimitives
+                                    )
+                                )
+                            }
+                            activeSegmentDepth = -1
+                            activeSegmentByte = -1
+                            activeSegmentBit = -1
+                        }
+
+                        if (depth == activeButtonDepth) {
+                            activeButtonDepth = -1
+                            activeButtonId = null
+                        }
+
+                        if (depth == skipBodyDepth) {
+                            skipBodyDepth = -1
+                        }
+
+                        if (matrixStack.size > 1) {
+                            matrixStack.removeLast()
+                        }
+                        depth--
+                    }
+                }
+                eventType = parser.next()
+            }
+
+            val defsXml = defsBuilder.toString()
+            val overlayXml = if (overlayInnerBuilder.isNotEmpty()) {
+                "<svg$svgOpenTagAttrs>$defsXml$overlayInnerBuilder</svg>"
+            } else {
+                null
+            }
+            val outputXmls = outputInnerBuilders.mapValues { (_, sb) ->
+                "<svg$svgOpenTagAttrs>$defsXml$sb</svg>"
+            }
+
+            val btnBoundsList = buttonRects.entries.map { (id, rect) ->
+                FaceplateButtonBounds(id, rect)
+            }
+
+            return BrickSvgScene(
+                viewBoxWidth = viewBoxW,
+                viewBoxHeight = viewBoxH,
+                originalSvgXml = xml,
+                bodyTemplateSvgXml = bodyBuilder.toString(),
+                overlaySvgXml = overlayXml,
+                svgOutputXmls = outputXmls,
+                segments = segments,
+                buttonBounds = btnBoundsList,
+                hasReflectorElement = hasReflector
+            )
+        }
+
+        private val SHAPE_TAGS = setOf("path", "rect", "circle", "ellipse", "polygon", "polyline", "line")
+
+        private fun buildShapePath(tag: String, attrs: Map<String, String>, matrix: Matrix): Path? {
+            val path = when (tag) {
+                "path" -> {
+                    val d = attrs["d"] ?: return null
+                    runCatching { PathParser.createPathFromPathData(d) }.getOrNull() ?: return null
+                }
+                "rect" -> {
+                    val x = attrs["x"]?.toFloatOrNull() ?: 0f
+                    val y = attrs["y"]?.toFloatOrNull() ?: 0f
+                    val w = attrs["width"]?.toFloatOrNull() ?: return null
+                    val h = attrs["height"]?.toFloatOrNull() ?: return null
+                    val rx = attrs["rx"]?.toFloatOrNull() ?: attrs["ry"]?.toFloatOrNull() ?: 0f
+                    val ry = attrs["ry"]?.toFloatOrNull() ?: rx
+                    Path().apply {
+                        if (rx > 0f || ry > 0f) {
+                            addRoundRect(RectF(x, y, x + w, y + h), rx, ry, Path.Direction.CW)
+                        } else {
+                            addRect(x, y, x + w, y + h, Path.Direction.CW)
+                        }
+                    }
+                }
+                "circle" -> {
+                    val cx = attrs["cx"]?.toFloatOrNull() ?: 0f
+                    val cy = attrs["cy"]?.toFloatOrNull() ?: 0f
+                    val r = attrs["r"]?.toFloatOrNull() ?: return null
+                    Path().apply { addCircle(cx, cy, r, Path.Direction.CW) }
+                }
+                "ellipse" -> {
+                    val cx = attrs["cx"]?.toFloatOrNull() ?: 0f
+                    val cy = attrs["cy"]?.toFloatOrNull() ?: 0f
+                    val rx = attrs["rx"]?.toFloatOrNull() ?: return null
+                    val ry = attrs["ry"]?.toFloatOrNull() ?: return null
+                    Path().apply { addOval(RectF(cx - rx, cy - ry, cx + rx, cy + ry), Path.Direction.CW) }
+                }
+                "polygon", "polyline" -> {
+                    val pts = attrs["points"]?.trim()?.split(Regex("[\\s,]+"))
+                        ?.mapNotNull { it.toFloatOrNull() } ?: return null
+                    if (pts.size < 4) return null
+                    Path().apply {
+                        moveTo(pts[0], pts[1])
+                        var i = 2
+                        while (i + 1 < pts.size) {
+                            lineTo(pts[i], pts[i + 1])
+                            i += 2
+                        }
+                        if (tag == "polygon") close()
+                    }
+                }
+                "line" -> {
+                    val x1 = attrs["x1"]?.toFloatOrNull() ?: 0f
+                    val y1 = attrs["y1"]?.toFloatOrNull() ?: 0f
+                    val x2 = attrs["x2"]?.toFloatOrNull() ?: 0f
+                    val y2 = attrs["y2"]?.toFloatOrNull() ?: 0f
+                    Path().apply {
+                        moveTo(x1, y1)
+                        lineTo(x2, y2)
+                    }
+                }
+                else -> return null
+            }
+
+            if (attrs["fill-rule"] == "evenodd") {
+                path.fillType = Path.FillType.EVEN_ODD
+            }
+            if (!matrix.isIdentity) {
+                path.transform(matrix)
+            }
+            return path
+        }
+
+        private val TRANSFORM_REGEX = Regex("([a-zA-Z]+)\\s*\\(([^)]*)\\)")
+
+        private fun parseTransform(transformStr: String): Matrix {
+            val result = Matrix()
+            for (match in TRANSFORM_REGEX.findAll(transformStr)) {
+                val fn = match.groupValues[1].lowercase()
+                val args = match.groupValues[2].trim()
+                    .split(Regex("[\\s,]+"))
+                    .mapNotNull { it.toFloatOrNull() }
+                val m = Matrix()
+                when (fn) {
+                    "translate" -> {
+                        val tx = args.getOrElse(0) { 0f }
+                        val ty = args.getOrElse(1) { 0f }
+                        m.setTranslate(tx, ty)
+                    }
+                    "scale" -> {
+                        val sx = args.getOrElse(0) { 1f }
+                        val sy = args.getOrElse(1) { sx }
+                        m.setScale(sx, sy)
+                    }
+                    "rotate" -> {
+                        val deg = args.getOrElse(0) { 0f }
+                        if (args.size >= 3) {
+                            m.setRotate(deg, args[1], args[2])
+                        } else {
+                            m.setRotate(deg)
+                        }
+                    }
+                    "matrix" -> {
+                        if (args.size == 6) {
+                            m.setValues(
+                                floatArrayOf(
+                                    args[0], args[2], args[4],
+                                    args[1], args[3], args[5],
+                                    0f, 0f, 1f
+                                )
+                            )
+                        }
+                    }
+                }
+                result.preConcat(m)
+            }
+            return result
+        }
+
+        private fun buildAttrString(attrs: Map<String, String>): String {
+            if (attrs.isEmpty()) return ""
+            val sb = StringBuilder()
+            for ((k, v) in attrs) {
+                sb.append(' ').append(k).append("=\"").append(escapeXmlAttr(v)).append('"')
+            }
+            return sb.toString()
+        }
+
+        private fun escapeXmlAttr(value: String): String = value
+            .replace("&", "&amp;")
+            .replace("\"", "&quot;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+
+        private fun escapeXmlText(value: String): String = value
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+    }
+}
+
+/**
+ * Updates LCD segment opacities from raw VRAM bytes using authentic liquid-crystal motion blur.
+ */
+fun BrickSvgScene.updateVramOpacities(vram: ByteArray, motionBlur: Float) {
+    val clampedBlur = motionBlur.coerceIn(0f, 0.94f)
+    val step = (1f - clampedBlur) * (1f - clampedBlur)
+    val ramSize = vram.size
+    for (seg in segments) {
+        val target = if (seg.ramByte < ramSize) {
+            ((vram[seg.ramByte].toInt() ushr seg.ramBit) and 1).toFloat()
+        } else {
+            0f
+        }
+        val cur = seg.currentOpacity
+        if (cur != target) {
+            val delta = max(-step, min(step, target - cur))
+            seg.currentOpacity = (cur + delta).coerceIn(0f, 1f)
+        }
+    }
+}
