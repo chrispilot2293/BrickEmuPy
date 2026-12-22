@@ -3,6 +3,8 @@ package com.brickemupy.android.emulation
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -14,28 +16,33 @@ import kotlin.random.Random
 
 /**
  * Low-latency native Kotlin port of BrickEmuPy's audio_engine.py using Android AudioTrack.
- * Synthesizes multi-channel piezo sine tones, DC pulses, and LFSR-style noise at 44.1 kHz.
+ * Synthesizes multi-channel piezo sine tones, DC toggle / PWM DAC streams (SPLB32, SPL81408,
+ * PinTogglingSound, SPL0X), and LFSR-style noise at 44.1 kHz.
  */
 class AudioEngine {
     companion object {
         const val SAMPLE_RATE = 44100
+        const val EVENT_RECORD_BYTES = 40
         private const val CHUNK_SAMPLES = 512
-        private const val QUEUE_LEAD_SAMPLES = 2048L
-        private const val BASE_SOUND_LEVEL = 32767.0 * 0.14
+        // Match desktop audio_engine.py's 4096-sample (~93 ms) lead buffer so 60 FPS batched
+        // frames and high-rate toggle streams (SPLB32) never underrun or alias.
+        internal const val QUEUE_LEAD_SAMPLES = 4096L
+        internal const val BASE_SOUND_LEVEL = 32767.0 * 0.25
+        private const val MAX_QUEUE_EVENTS = 16384
     }
 
-    private data class ToneSpec(
+    internal data class ToneSpec(
         val freq: Double,
         val noise: Boolean,
         val amplitude: Double
     )
 
-    private data class ToneEvent(
+    internal data class ToneEvent(
         val startSample: Long,
         val tone: ToneSpec?
     )
 
-    private class Channel(private val sampleRate: Int) {
+    internal class Channel(private val sampleRate: Int = SAMPLE_RATE) {
         private val lock = Any()
         private val queue = ArrayDeque<ToneEvent>()
         private var currentSample: Long = 0L
@@ -45,17 +52,33 @@ class AudioEngine {
 
         fun start(freq: Double, noise: Boolean, amplitude: Double, goalTimeSec: Double, durationSec: Double) {
             synchronized(lock) {
+                val rawSample = (sampleRate * goalTimeSec).roundToLong()
+                val goalSample = QUEUE_LEAD_SAMPLES + rawSample
+
                 if (queue.isEmpty()) {
-                    currentSample = (sampleRate * goalTimeSec).roundToLong()
+                    currentSample = rawSample
+                } else {
+                    // Guard against large clock drift or Android pause/hitch skew
+                    val drift = goalSample - currentSample
+                    if (drift < -QUEUE_LEAD_SAMPLES || drift > sampleRate) {
+                        queue.clear()
+                        currentSample = rawSample
+                    }
                 }
-                val goalSample = QUEUE_LEAD_SAMPLES + (sampleRate * goalTimeSec).roundToLong()
+
+                // Coalesce identical-sample overwrites so duplicate transitions don't bloat the queue
+                val last = queue.peekLast()
+                if (last != null && last.startSample == goalSample && last.tone != null) {
+                    queue.removeLast()
+                }
                 queue.addLast(ToneEvent(goalSample, ToneSpec(freq, noise, amplitude)))
+
                 if (durationSec > 0.0) {
                     val stopSample = QUEUE_LEAD_SAMPLES + (sampleRate * (goalTimeSec + durationSec)).roundToLong()
                     queue.addLast(ToneEvent(stopSample, null))
                 }
-                // Guard against unbounded queue growth when paused/backgrounded
-                while (queue.size > 512) {
+
+                while (queue.size > MAX_QUEUE_EVENTS) {
                     queue.removeFirst()
                 }
             }
@@ -207,14 +230,20 @@ class AudioEngine {
             val pcmBuf = ShortArray(CHUNK_SAMPLES)
             while (running.get()) {
                 mixBuf.fill(0.0)
-                if (!muted && volume > 0.001f && channels.isNotEmpty()) {
+                if (channels.isNotEmpty()) {
+                    // Always advance channels even when muted so queues never go stale
                     for (ch in channels.values) {
                         ch.mixInto(mixBuf, CHUNK_SAMPLES)
                     }
+                }
+                if (!muted && volume > 0.001f) {
                     val vol = volume.toDouble()
                     for (i in 0 until CHUNK_SAMPLES) {
-                        val s = (mixBuf[i] * vol).coerceIn(-32767.0, 32767.0)
-                        pcmBuf[i] = s.toInt().toShort()
+                        // Match desktop audio_engine.py hard-clip at BASE_SOUND_LEVEL so both
+                        // SQUARENESS_FACTOR=5 sine waves and amplitude=1.0 SPLB32 toggles match loudness
+                        val clipped = mixBuf[i].coerceIn(-BASE_SOUND_LEVEL, BASE_SOUND_LEVEL)
+                        val scaled = (clipped * vol).coerceIn(-32767.0, 32767.0)
+                        pcmBuf[i] = scaled.toInt().toShort()
                     }
                 } else {
                     pcmBuf.fill(0)
@@ -241,6 +270,30 @@ class AudioEngine {
         audioTrack = null
         audioThread = null
         channels.clear()
+    }
+
+    /**
+     * Decodes a packed little-endian binary batch emitted by android_emulator.py in one JNI hop.
+     */
+    fun submitBatch(packedEvents: ByteArray) {
+        if (packedEvents.size < EVENT_RECORD_BYTES) return
+        val buf = ByteBuffer.wrap(packedEvents).order(ByteOrder.LITTLE_ENDIAN)
+        val count = packedEvents.size / EVENT_RECORD_BYTES
+        for (i in 0 until count) {
+            val channel = buf.int
+            val flags = buf.int
+            val freq = buf.double
+            val amplitude = buf.double
+            val goalTimeSec = buf.double
+            val durationSec = buf.double
+            val isStop = (flags and 1) != 0
+            val isNoise = (flags and 2) != 0
+            if (isStop) {
+                stopChannel(channel, goalTimeSec)
+            } else {
+                play(channel, freq, isNoise, amplitude, goalTimeSec, durationSec)
+            }
+        }
     }
 
     fun play(

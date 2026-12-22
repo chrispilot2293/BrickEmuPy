@@ -4,6 +4,7 @@ import android.content.Context
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import java.util.Calendar
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -20,13 +21,18 @@ class EmulatorBridge(private val context: Context) {
         return Python.getInstance()
     }
 
-    fun startSession(configJson: String, callbacks: EmulatorCallbacks) {
+    fun startSession(
+        configJson: String,
+        callbacks: EmulatorCallbacks,
+        autoSyncClock: Boolean = true
+    ): Boolean {
         stopSession()
         val py = ensurePython()
         val module = py.getModule("android_emulator")
-        val session = module.callAttr("create_session", configJson, callbacks)
+        val session = module.callAttr("create_session", configJson, callbacks, autoSyncClock)
         activeSession.set(session)
         session.callAttr("start")
+        return runCatching { session.callAttr("is_clock_sync_supported").toBoolean() }.getOrDefault(false)
     }
 
     fun stopSession() {
@@ -58,5 +64,22 @@ class EmulatorBridge(private val context: Context) {
 
     fun releaseButton(name: String) {
         activeSession.get()?.let { runCatching { it.callAttr("release_button", name) } }
+    }
+
+    fun setAutoSyncClock(enabled: Boolean) {
+        activeSession.get()?.let { runCatching { it.callAttr("set_auto_sync_clock", enabled) } }
+    }
+
+    fun syncClockToAndroidNow(force: Boolean = true) {
+        val session = activeSession.get() ?: return
+        val cal = Calendar.getInstance()
+        val month = cal.get(Calendar.MONTH) + 1 // Calendar.MONTH is 0-based
+        val day = cal.get(Calendar.DAY_OF_MONTH)
+        val hour24 = cal.get(Calendar.HOUR_OF_DAY)
+        val minute = cal.get(Calendar.MINUTE)
+        val second = cal.get(Calendar.SECOND)
+        runCatching {
+            session.callAttr("sync_clock_now", month, day, hour24, minute, second, force)
+        }
     }
 }

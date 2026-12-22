@@ -7,16 +7,9 @@ package com.brickemupy.android.emulation
 interface EmulatorCallbacks {
     fun onReady()
     fun onVram(vram: ByteArray)
-    fun onAudioPlay(
-        channel: Int,
-        freq: Double,
-        noise: Boolean,
-        amplitude: Double,
-        goalTimeSec: Double,
-        durationSec: Double
-    )
-    fun onAudioStop(channel: Int, goalTimeSec: Double)
+    fun onAudioBatch(packedEvents: ByteArray)
     fun onAudioReset()
     fun onSvgElement(elementId: String, visible: Boolean)
+    fun onClockSyncResult(success: Boolean, message: String)
     fun onError(message: String)
 }

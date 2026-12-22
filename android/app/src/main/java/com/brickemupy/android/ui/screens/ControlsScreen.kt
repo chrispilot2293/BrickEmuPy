@@ -23,8 +23,12 @@ import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -283,6 +287,61 @@ fun ControlsScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Device Clock & Date Alignment Card
+        item {
+            val nowFormatted = remember(uiState.statusMessage, uiState.prefs.autoSyncClock) {
+                SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault()).format(Date())
+            }
+            Card(
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = cs.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Device Clock & Date Sync", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Android clock: $nowFormatted",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.primary
+                    )
+                    Spacer(Modifier.height(6.dp))
+
+                    SettingToggleRow(
+                        title = "Auto-Align with Android Clock",
+                        subtitle = "Automatically keeps supported handheld clocks & dates (Tamagotchi Connection V3, P1/P2/Angel/Morino/Mothra, Digimon V1–V4) aligned on start, resume, and during play",
+                        checked = uiState.prefs.autoSyncClock,
+                        onCheckedChange = { viewModel.setAutoSyncClock(it) }
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    FilledTonalButton(
+                        onClick = { viewModel.syncClockNow() },
+                        enabled = uiState.activeGame != null,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (uiState.clockSyncSupported) {
+                                "Sync Clock & Date Now"
+                            } else {
+                                "Sync Clock Now (Unsupported on Active Core)"
+                            }
+                        )
                     }
                 }
             }

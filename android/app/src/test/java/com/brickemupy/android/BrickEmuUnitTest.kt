@@ -1,5 +1,6 @@
 package com.brickemupy.android
 
+import com.brickemupy.android.emulation.AudioEngine
 import com.brickemupy.android.model.ControlDefaults
 import com.brickemupy.android.model.GameCategory
 import com.brickemupy.android.model.GameNameFormatter
@@ -8,6 +9,7 @@ import com.brickemupy.android.renderer.BrickSvgScene
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 class BrickEmuUnitTest {
 
@@ -46,5 +48,51 @@ class BrickEmuUnitTest {
         val raw = """<svg width="100" height="100"><image xlink:href="data:image/png;base64,AA=="/></svg>"""
         val fixed = BrickSvgScene.sanitizeSvgXml(raw)
         assertTrue(fixed.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""))
+    }
+
+    @Test
+    fun audioEngine_splb32HighRateToggleProducesClean2048HzSquareWave() {
+        // Simulate SPLB32sound.toggle(): 4096 polarity flips/sec -> 2048 Hz square wave for 0.25 s
+        val channel = AudioEngine.Channel(AudioEngine.SAMPLE_RATE)
+        val targetHz = 2048.0
+        val halfPeriodSec = 1.0 / (targetHz * 2.0)
+        val durationSec = 0.25
+        val totalToggles = (durationSec / halfPeriodSec).toInt()
+
+        var sign = 1.0
+        for (i in 0 until totalToggles) {
+            sign = -sign
+            channel.start(
+                freq = 0.0,
+                noise = false,
+                amplitude = sign,
+                goalTimeSec = i * halfPeriodSec,
+                durationSec = 0.0
+            )
+        }
+        channel.stop(totalToggles * halfPeriodSec)
+
+        // Advance past the lead-in buffer and render the tone window
+        val leadBuf = DoubleArray(AudioEngine.QUEUE_LEAD_SAMPLES.toInt())
+        channel.mixInto(leadBuf, leadBuf.size)
+
+        val renderSamples = (AudioEngine.SAMPLE_RATE * 0.20).toInt()
+        val rendered = DoubleArray(renderSamples)
+        channel.mixInto(rendered, renderSamples)
+
+        // Count zero crossings to verify rendered fundamental frequency matches 2048 Hz
+        var zeroCrossings = 0
+        for (i in 1 until rendered.size) {
+            if ((rendered[i - 1] < 0.0 && rendered[i] > 0.0) ||
+                (rendered[i - 1] > 0.0 && rendered[i] < 0.0)
+            ) {
+                zeroCrossings++
+            }
+        }
+        val measuredHz = (zeroCrossings / 2.0) / 0.20
+        assertTrue(
+            "Expected clean ~2048 Hz SPLB32 tone, got $measuredHz Hz",
+            abs(measuredHz - targetHz) < 25.0
+        )
     }
 }

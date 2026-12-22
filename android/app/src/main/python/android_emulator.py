@@ -1,5 +1,6 @@
 import json
 import queue
+import struct
 import threading
 import traceback
 from time import perf_counter_ns, sleep
@@ -7,6 +8,7 @@ from time import perf_counter_ns, sleep
 from cores import cores_map
 from peripherals import peripherals_map
 from interconnect import Interconnect
+from clock_sync import DeviceClockSynchronizer
 
 FPS = 60
 DISPLAY_UPDATE_NS = 1_000_000_000 / FPS
@@ -19,12 +21,24 @@ CMD_RESET = 3
 CMD_SPEED = 4
 CMD_BTN_PRESS = 5
 CMD_BTN_RELEASE = 6
+CMD_SYNC_CLOCK = 7
+CMD_SET_AUTO_SYNC_CLOCK = 8
+
+# Compact little-endian binary record per audio event (40 bytes):
+#   int32  channel
+#   int32  flags  (bit 0: isStop, bit 1: isNoise)
+#   float64 freq
+#   float64 amplitude
+#   float64 goalTimeSec
+#   float64 durationSec
+_AUDIO_EVENT_STRUCT = struct.Struct("<iidddd")
+_AUDIO_BATCH_FLUSH_THRESHOLD = 40 * 128  # flush after 128 events (~16-32ms at high toggle rates)
 
 
 class AndroidEmulatorSession:
     """Thread-based Android wrapper around BrickEmuPy's unmodified CPU cores & peripherals."""
 
-    def __init__(self, config_json: str, callbacks):
+    def __init__(self, config_json: str, callbacks, auto_sync_clock: bool = True):
         self._config = json.loads(config_json)
         self._callbacks = callbacks
         self._cmd_queue = queue.Queue()
@@ -35,12 +49,16 @@ class AndroidEmulatorSession:
         self._cpu = None
         self._interconnect = None
         self._peripherals = []
+        self._clock_sync = DeviceClockSynchronizer(self._config, enabled=auto_sync_clock)
 
         self._base_cycle_time_ns = 1e9 / float(self._config["clock"])
         self._cycle_time_ns = self._base_cycle_time_ns
         self._start_ns = perf_counter_ns()
         self._last_tick = self._start_ns
         self._next_display = self._start_ns
+        self._last_clock_poll_ns = self._start_ns
+
+        self._audio_buf = bytearray()
 
     def start(self):
         if self._running:
@@ -84,17 +102,43 @@ class AndroidEmulatorSession:
     def release_button(self, name: str):
         self._cmd_queue.put((CMD_BTN_RELEASE, str(name)))
 
+    def set_auto_sync_clock(self, enabled: bool):
+        self._cmd_queue.put((CMD_SET_AUTO_SYNC_CLOCK, bool(enabled)))
+
+    def sync_clock_now(self, month: int, day: int, hour24: int, minute: int, second: int, force: bool = True):
+        self._cmd_queue.put((CMD_SYNC_CLOCK, int(month), int(day), int(hour24), int(minute), int(second), bool(force)))
+
+    def is_clock_sync_supported(self) -> bool:
+        return self._clock_sync.is_supported
+
     # --- Interconnect callbacks ---
     def audio_handler(self, channel, data):
         rel_time_sec = (self._last_tick - self._start_ns) / 1e9
         if data:
+            flags = 2 if data[1] else 0
             freq = float(data[0])
-            noise = bool(data[1])
             amplitude = float(data[2])
             duration = float(data[3]) if len(data) > 3 else 0.0
-            self._callbacks.onAudioPlay(int(channel), freq, noise, amplitude, rel_time_sec, duration)
+            self._audio_buf.extend(
+                _AUDIO_EVENT_STRUCT.pack(int(channel), flags, freq, amplitude, rel_time_sec, duration)
+            )
         else:
-            self._callbacks.onAudioStop(int(channel), rel_time_sec)
+            self._audio_buf.extend(
+                _AUDIO_EVENT_STRUCT.pack(int(channel), 1, 0.0, 0.0, rel_time_sec, 0.0)
+            )
+
+        if len(self._audio_buf) >= _AUDIO_BATCH_FLUSH_THRESHOLD:
+            self._flush_audio()
+
+    def _flush_audio(self):
+        if self._audio_buf:
+            payload = bytes(self._audio_buf)
+            self._audio_buf.clear()
+            self._callbacks.onAudioBatch(payload)
+
+    def _reset_audio(self):
+        self._audio_buf.clear()
+        self._callbacks.onAudioReset()
 
     def serial_tx_handler(self, data):
         pass
@@ -156,26 +200,37 @@ class AndroidEmulatorSession:
                 return False
             elif op == CMD_PAUSE:
                 self._paused = True
-                self._callbacks.onAudioReset()
+                self._reset_audio()
                 self._flush_eeprom()
                 self._emit_vram()
             elif op == CMD_RESUME:
                 self._paused = False
-                self._callbacks.onAudioReset()
+                self._reset_audio()
                 self._reset_timing()
             elif op == CMD_RESET:
-                self._callbacks.onAudioReset()
+                self._reset_audio()
                 self._cpu.reset()
+                self._clock_sync.reset()
                 self._reset_timing()
                 self._emit_vram()
             elif op == CMD_SPEED:
-                self._callbacks.onAudioReset()
+                self._reset_audio()
                 self._cycle_time_ns = self._base_cycle_time_ns * cmd[1]
                 self._reset_timing()
             elif op == CMD_BTN_PRESS:
                 self._interconnect.emit_input(cmd[1], True)
             elif op == CMD_BTN_RELEASE:
                 self._interconnect.emit_input(cmd[1], False)
+            elif op == CMD_SET_AUTO_SYNC_CLOCK:
+                self._clock_sync.enabled = cmd[1]
+                if cmd[1]:
+                    self._clock_sync.reset()
+            elif op == CMD_SYNC_CLOCK:
+                _, month, day, hour24, minute, second, force = cmd
+                ok, msg = self._clock_sync.write_time(
+                    self._cpu, month, day, hour24, minute, second, force=force
+                )
+                self._callbacks.onClockSyncResult(ok, msg)
 
     def _run_loop(self):
         try:
@@ -187,6 +242,7 @@ class AndroidEmulatorSession:
 
         self._cycle_time_ns = self._base_cycle_time_ns
         self._start_ns = perf_counter_ns()
+        self._last_clock_poll_ns = self._start_ns
         self._reset_timing()
         self._callbacks.onReady()
 
@@ -206,39 +262,46 @@ class AndroidEmulatorSession:
                 ns = perf_ns()
                 next_display = self._next_display
                 cycle_time = self._cycle_time_ns
-                last_tick = self._last_tick
 
-                # Run tight inner emulation batch until next 60 FPS display frame
-                while ns > last_tick and ns < next_display:
+                # Keep self._last_tick updated on EVERY instruction so high-rate
+                # toggle/DAC cores (SPLB32, SPL81408, PinTogglingSound, SPL0X) receive
+                # cycle-accurate audio timestamps!
+                while ns > self._last_tick and ns < next_display:
                     cycles = cpu_clock()
-                    last_tick += cycles * cycle_time
+                    self._last_tick += cycles * cycle_time
                     emit_clock(cycles)
                     ns = perf_ns()
 
-                self._last_tick = last_tick
+                self._flush_audio()
 
                 if ns >= next_display:
                     self._next_display = next_display + DISPLAY_UPDATE_NS
                     if ns - self._next_display > CYCLE_SKIP_TIMEOUT_NS:
                         self._next_display = ns + DISPLAY_UPDATE_NS
                     self._emit_vram()
-                elif last_tick > ns:
-                    sleep_sec = (last_tick - ns) / 1e9
+
+                    # Poll automatic Android clock/date alignment at ~1 Hz
+                    if (ns - self._last_clock_poll_ns) >= 1_000_000_000:
+                        self._last_clock_poll_ns = ns
+                        self._clock_sync.poll_auto_sync(self._cpu, (ns - self._start_ns) / 1e9)
+                elif self._last_tick > ns:
+                    sleep_sec = (self._last_tick - ns) / 1e9
                     if sleep_sec > 0.0005:
                         sleep(min(sleep_sec, 0.015))
 
                 if (ns - self._last_tick) > CYCLE_SKIP_TIMEOUT_NS:
                     self._last_tick = ns
-                    self._callbacks.onAudioReset()
+                    self._reset_audio()
         except Exception as exc:
             self._callbacks.onError(f"Emulation error: {exc}")
         finally:
             self._running = False
+            self._flush_audio()
             self._flush_eeprom()
 
 
-def create_session(config_json: str, callbacks) -> AndroidEmulatorSession:
-    return AndroidEmulatorSession(config_json, callbacks)
+def create_session(config_json: str, callbacks, auto_sync_clock: bool = True) -> AndroidEmulatorSession:
+    return AndroidEmulatorSession(config_json, callbacks, auto_sync_clock=auto_sync_clock)
 
 
 def get_supported_cores():

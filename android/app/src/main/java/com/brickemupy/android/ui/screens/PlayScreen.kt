@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -175,6 +176,15 @@ fun PlayScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (uiState.clockSyncSupported) {
+                            IconButton(onClick = { viewModel.syncClockNow() }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = "Align device clock & date with Android",
+                                    tint = colorScheme.primary
+                                )
+                            }
+                        }
                         IconButton(onClick = { viewModel.resetViewport() }) {
                             Icon(
                                 imageVector = Icons.Rounded.CenterFocusWeak,

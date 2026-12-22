@@ -31,7 +31,8 @@ data class AppPreferencesState(
     val systemFolderUri: String? = null,
     val importedBrickIds: Set<String> = emptySet(),
     val themeMode: String = "system",
-    val useDynamicColor: Boolean = true
+    val useDynamicColor: Boolean = true,
+    val autoSyncClock: Boolean = true
 ) {
     fun profileFor(gameId: String, buttonIds: List<String>): GameControlProfile {
         val saved = controlProfiles[gameId]
@@ -69,6 +70,7 @@ class SettingsStore(private val context: Context) {
         val IMPORTED_BRICK_IDS = stringSetPreferencesKey("imported_brick_ids")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
+        val AUTO_SYNC_CLOCK = booleanPreferencesKey("auto_sync_clock")
     }
 
     val stateFlow: Flow<AppPreferencesState> = context.dataStore.data.map { prefs ->
@@ -105,7 +107,8 @@ class SettingsStore(private val context: Context) {
             systemFolderUri = prefs[Keys.SYSTEM_FOLDER_URI],
             importedBrickIds = prefs[Keys.IMPORTED_BRICK_IDS] ?: emptySet(),
             themeMode = prefs[Keys.THEME_MODE] ?: "system",
-            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: true
+            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: true,
+            autoSyncClock = prefs[Keys.AUTO_SYNC_CLOCK] ?: true
         )
     }
 
@@ -189,5 +192,9 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setUseDynamicColor(enabled: Boolean) {
         context.dataStore.edit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setAutoSyncClock(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_SYNC_CLOCK] = enabled }
     }
 }

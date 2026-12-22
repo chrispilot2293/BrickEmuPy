@@ -62,6 +62,7 @@ data class EmulatorUiState(
     val capturingKeyForButtonId: String? = null,
     val showQuickLcdSheet: Boolean = false,
     val pressedButtonIds: Set<String> = emptySet(),
+    val clockSyncSupported: Boolean = false,
     val prefs: AppPreferencesState = AppPreferencesState()
 ) {
     val activeControlProfile: GameControlProfile?
@@ -192,10 +193,16 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 settingsStore.setLastGameId(entry.id)
 
                 // Start Python CPU emulation core in background thread
-                withContext(Dispatchers.IO) {
-                    bridge.startSession(prepared.resolvedConfigJson, createEmulatorCallbacks())
+                val clockSupported = withContext(Dispatchers.IO) {
+                    val supported = bridge.startSession(
+                        configJson = prepared.resolvedConfigJson,
+                        callbacks = createEmulatorCallbacks(),
+                        autoSyncClock = prefs.autoSyncClock
+                    )
                     bridge.setSpeed(prefs.emulationSpeed)
+                    supported
                 }
+                _uiState.update { it.copy(clockSyncSupported = clockSupported) }
 
                 // Safely recycle old scene bitmaps after new scene is active
                 if (oldScene != null && oldScene !== prepared.svgScene) {
@@ -231,19 +238,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             handheldViewRef?.get()?.updateVram(vram)
         }
 
-        override fun onAudioPlay(
-            channel: Int,
-            freq: Double,
-            noise: Boolean,
-            amplitude: Double,
-            goalTimeSec: Double,
-            durationSec: Double
-        ) {
-            audioEngine.play(channel, freq, noise, amplitude, goalTimeSec, durationSec)
-        }
-
-        override fun onAudioStop(channel: Int, goalTimeSec: Double) {
-            audioEngine.stopChannel(channel, goalTimeSec)
+        override fun onAudioBatch(packedEvents: ByteArray) {
+            audioEngine.submitBatch(packedEvents)
         }
 
         override fun onAudioReset() {
@@ -252,6 +248,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
         override fun onSvgElement(elementId: String, visible: Boolean) {
             handheldViewRef?.get()?.updateSvgOutput(elementId, visible)
+        }
+
+        override fun onClockSyncResult(success: Boolean, message: String) {
+            _uiState.update { it.copy(statusMessage = message) }
         }
 
         override fun onError(message: String) {
@@ -268,6 +268,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             audioEngine.reset()
         } else {
             bridge.resume()
+            if (_uiState.value.prefs.autoSyncClock && _uiState.value.clockSyncSupported) {
+                bridge.syncClockToAndroidNow(force = false)
+            }
         }
     }
 
@@ -281,7 +284,22 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun onActivityResumed() {
         if (!_uiState.value.isPaused && _uiState.value.activeGame != null && _uiState.value.missingRomPrompt == null) {
             bridge.resume()
+            if (_uiState.value.prefs.autoSyncClock && _uiState.value.clockSyncSupported) {
+                bridge.syncClockToAndroidNow(force = false)
+            }
         }
+    }
+
+    fun setAutoSyncClock(enabled: Boolean) {
+        bridge.setAutoSyncClock(enabled)
+        viewModelScope.launch { settingsStore.setAutoSyncClock(enabled) }
+        if (enabled && _uiState.value.clockSyncSupported) {
+            bridge.syncClockToAndroidNow(force = false)
+        }
+    }
+
+    fun syncClockNow() {
+        bridge.syncClockToAndroidNow(force = true)
     }
 
     fun resetEmulation() {
