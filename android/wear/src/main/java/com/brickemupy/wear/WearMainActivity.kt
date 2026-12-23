@@ -121,6 +121,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     @Volatile
     private var latestVram: ByteArray? = null
     @Volatile
+    private var aodStableVram: ByteArray? = null
+    @Volatile
+    private var aodBlankSinceMs: Long = 0L
+    @Volatile
     private var isLiveMirrorActive: Boolean = false
     @Volatile
     private var connectedPhoneNodeId: String? = null
@@ -151,6 +155,28 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         WearAttentionNotifier.notifyAttentionCall(applicationContext, name, reason)
     }
 
+    private fun hasAnyActivePixel(vram: ByteArray): Boolean {
+        for (b in vram) {
+            if (b.toInt() != 0) return true
+        }
+        return false
+    }
+
+    private fun updateAodStableVram(vram: ByteArray, nowMs: Long) {
+        if (hasAnyActivePixel(vram)) {
+            aodStableVram = vram
+            aodBlankSinceMs = 0L
+        } else if (aodStableVram == null) {
+            aodStableVram = vram
+        } else {
+            if (aodBlankSinceMs == 0L) {
+                aodBlankSinceMs = nowMs
+            } else if (nowMs - aodBlankSinceMs >= 2500L) {
+                aodStableVram = vram
+            }
+        }
+    }
+
     @Deprecated("Handled via ActivityCompat.requestPermissions for Wear OS compatibility")
     override fun onRequestPermissionsResult(
         requestCode: Int,
@@ -166,11 +192,19 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
+            val nowMs = SystemClock.uptimeMillis()
+            val id = currentItem?.id
+            val snap = latestVram ?: id?.let { WearLiveVramCache.get(it) ?: store.loadLastVram(it) }
+            if (snap != null) {
+                updateAodStableVram(snap.copyOf(), nowMs)
+            }
+            aodBlankSinceMs = 0L
+            lastAmbientRedrawMs = nowMs
             isAmbientState = true
             burnInProtection = ambientDetails.burnInProtectionRequired
             ambientTick++
             shellTapDetector.stop()
-            // Mute speaker while wrist is down, but keep live VRAM updating in real time if enabled!
+            // Mute speaker while wrist is down, but keep live VRAM updating cleanly at 1 Hz if enabled!
             audioEngine.setMuted(true)
             audioEngine.reset()
             if (!store.liveAodRefresh) {
@@ -180,8 +214,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     bridge.pause()
                 }
             }
-            val id = currentItem?.id
-            val vram = latestVram
+            val vram = aodStableVram ?: latestVram
             if (id != null && vram != null) {
                 WearLiveVramCache.put(id, vram)
                 ioScope.launch {
@@ -198,7 +231,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
         override fun onExitAmbient() {
             isAmbientState = false
+            aodBlankSinceMs = 0L
             audioEngine.setMuted(store.audioMuted)
+            (latestVram ?: aodStableVram)?.let { v ->
+                runOnUiThread { viewRef?.get()?.updateVram(v, instant = true) }
+            }
             if (isLiveMirrorActive) {
                 if (!store.liveAodRefresh || (!networkClient.isConnected() && connectedPhoneNodeId == null)) {
                     ioScope.launch { startPhoneMirrorSession() }
@@ -284,7 +321,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     }
 
     private fun notifyAmbientFrameIfNeeded(nowMs: Long) {
-        if (isAmbientState && store.liveAodRefresh && (nowMs - lastAmbientRedrawMs >= 300L)) {
+        if (isAmbientState && store.liveAodRefresh && (nowMs - lastAmbientRedrawMs >= 1000L)) {
             lastAmbientRedrawMs = nowMs
             runOnUiThread { ambientVramTick++ }
         }
@@ -307,12 +344,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private fun handleIncomingLiveVram(data: ByteArray) {
         if (!isLiveMirrorActive || data.isEmpty()) return
         val copy = data.copyOf()
+        val now = SystemClock.uptimeMillis()
         latestVram = copy
+        updateAodStableVram(copy, now)
         val gameId = currentItem?.id
         if (gameId != null) {
             WearLiveVramCache.put(gameId, copy)
         }
-        val now = SystemClock.uptimeMillis()
         if (isAmbientState) {
             notifyAmbientFrameIfNeeded(now)
         } else {
@@ -417,17 +455,27 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     }
 
     /**
-     * 3-Tier Automatic Live Mirror Connect:
-     *  1. Bluetooth Nearby Wearable node (BT • ~18 FPS)
-     *  2. Direct Wi-Fi / Hotspot / VPN TCP via mDNS or cached Phone IP (WIFI • ~20 FPS, works with BT OFF!)
-     *  3. Wear OS Cloud Sync over Wi-Fi or LTE/5G Mobile Data (CLOUD • ~7 FPS, works across networks with BT OFF!)
+     * Live Mirror Connect honoring the user's manual Mirror Transport preference:
+     *  - "auto"        : Bluetooth nearby -> Direct Wi-Fi TCP -> Cloud Sync (Wi-Fi / Mobile Data)
+     *  - "bluetooth"   : Bluetooth nearby Wearable node only
+     *  - "wifi_mobile" : Direct Wi-Fi TCP (mDNS / cached IP) -> Cloud Sync (Wi-Fi / LTE / 5G Mobile Data)
      */
     private suspend fun startPhoneMirrorSession(): Boolean = withContext(Dispatchers.IO) {
+        // Cleanly stop any prior transport before connecting on the selected link
         networkClient.disconnect(notify = false)
+        connectedPhoneNodeId?.let { oldId ->
+            runCatching {
+                Wearable.getMessageClient(applicationContext)
+                    .sendMessage(oldId, WearSyncListenerService.PATH_MIRROR_STOP, ByteArray(0))
+            }
+        }
+        connectedPhoneNodeId = null
+
+        val transportPref = store.mirrorTransportMode
         val phone = findReachablePhoneNode()
 
-        // Tier 1: Direct Bluetooth connected nearby phone
-        if (phone != null && phone.isNearby) {
+        // Tier 1: Bluetooth nearby Wearable node (used in "auto" or "bluetooth")
+        if (transportPref != "wifi_mobile" && phone != null && phone.isNearby) {
             connectedPhoneNodeId = phone.id
             val ok = runCatching {
                 Wearable.getMessageClient(applicationContext)
@@ -439,9 +487,15 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 transportModeState = WatchTransportMode.BLUETOOTH
                 return@withContext true
             }
+            connectedPhoneNodeId = null
         }
 
-        // Tier 2: Bluetooth disconnected -> try Direct Wi-Fi / Hotspot / VPN TCP (auto-discovered via mDNS or cached IP)
+        if (transportPref == "bluetooth") {
+            transportModeState = WatchTransportMode.LOCAL
+            return@withContext false
+        }
+
+        // Tier 2: Direct Wi-Fi / Hotspot / VPN TCP (auto-discovered via mDNS or cached IP)
         val candidates = listOfNotNull(store.lastPhoneNetworkHost)
         if (networkClient.connectAuto(candidates)) {
             connectedPhoneNodeId = null
@@ -449,7 +503,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             return@withContext true
         }
 
-        // Tier 3: Watch on Mobile Data (LTE/5G) or separate Wi-Fi -> use Wear Cloud Sync reachable phone node!
+        // Tier 3: Wi-Fi / Mobile Data (LTE/5G) via Wear OS Cloud Sync
         if (phone != null) {
             connectedPhoneNodeId = phone.id
             val ok = runCatching {
@@ -462,6 +516,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 transportModeState = WatchTransportMode.CLOUD_SYNC
                 return@withContext true
             }
+            connectedPhoneNodeId = null
         }
 
         transportModeState = WatchTransportMode.LOCAL
@@ -502,6 +557,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var activePrepared by remember { mutableStateOf<WearPreparedGame?>(null) }
         var fullScreenLcd by remember { mutableStateOf(store.fullScreenLcdMode) }
         var liveMirror by remember { mutableStateOf(store.liveMirrorMode) }
+        var mirrorTransport by remember { mutableStateOf(store.mirrorTransportMode) }
         var swipeControls by remember { mutableStateOf(store.swipeControlsEnabled) }
         var wfFullScreen by remember { mutableStateOf(store.watchFaceFullScreenLcd) }
         var wfArcIcons by remember { mutableStateOf(store.watchFaceArcIcons) }
@@ -552,6 +608,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 store.activeGameId = item.id
                 WearSceneCache.invalidate(item.id)
                 colorBitmapState = null
+                aodStableVram = null
+                aodBlankSinceMs = 0L
                 attentionDetector.resetForSession(
                     prepared.svgScene,
                     hasDedicatedAttentionIcon = !item.core.equals("S1C33", ignoreCase = true)
@@ -561,6 +619,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
                 // Pre-fill cached VRAM immediately so display is never blank while connecting
                 (WearLiveVramCache.get(item.id) ?: store.loadLastVram(item.id))?.let { cached ->
+                    latestVram = cached
+                    updateAodStableVram(cached, SystemClock.uptimeMillis())
                     viewRef?.get()?.updateVram(cached, instant = true)
                 }
 
@@ -751,8 +811,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     LocalTime.now().format(DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm"))
                 }
                 val aodPixelColor = store.resolveWatchFaceAodPixelColor()
-                val shiftX = if (burnInProtection) ((tick % 5) - 2) * 1.4f else 0f
-                val shiftY = if (burnInProtection) (((tick / 5) % 5) - 2) * 1.4f else 0f
+                val shiftX = if (burnInProtection) ((tick % 5) - 2) * 2f else 0f
+                val shiftY = if (burnInProtection) (((tick / 5) % 5) - 2) * 2f else 0f
 
                 Box(
                     modifier = Modifier
@@ -763,14 +823,15 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         Canvas(
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            // Subscribe to liveFrameTick so AMOLED AOD animates in real time!
+                            // Subscribe to liveFrameTick so AMOLED AOD updates cleanly at 1 Hz with zero ghosting!
                             @Suppress("UNUSED_VARIABLE")
                             val triggerRedraw = liveFrameTick
                             drawIntoCanvas { c ->
+                                c.nativeCanvas.drawColor(android.graphics.Color.BLACK)
                                 prepared.svgScene.drawWatchFaceScene(
                                     canvas = c.nativeCanvas,
                                     drawBounds = RectF(0f, 0f, size.width, size.height),
-                                    vram = latestVram,
+                                    vram = aodStableVram ?: latestVram,
                                     style = store.lcdStyle,
                                     fullScreenLcd = true,
                                     isAmbient = true,
@@ -802,6 +863,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     activeId = activePrepared?.item?.id,
                     fullScreenLcd = fullScreenLcd,
                     liveMirror = liveMirror,
+                    mirrorTransportLabel = store.mirrorTransportDisplayName(mirrorTransport),
                     swipeControls = swipeControls,
                     wfFullScreen = wfFullScreen,
                     wfArcIcons = wfArcIcons,
@@ -826,6 +888,26 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             loadWearGame(item, useLiveMirror = next)
                         } else {
                             showMenu = false
+                        }
+                    },
+                    onCycleMirrorTransport = {
+                        val next = store.cycleMirrorTransportMode()
+                        mirrorTransport = next
+                        if (liveMirror && isLiveMirrorActive) {
+                            scope.launch {
+                                statusBanner = "Connecting via ${store.mirrorTransportDisplayName(next)}…"
+                                val ok = startPhoneMirrorSession()
+                                statusBanner = if (ok) {
+                                    when (transportModeState) {
+                                        WatchTransportMode.BLUETOOTH -> "Mirror: Bluetooth"
+                                        WatchTransportMode.WIFI_DIRECT -> "Mirror: Wi-Fi Direct"
+                                        WatchTransportMode.CLOUD_SYNC -> "Mirror: Wi-Fi / Mobile Cloud"
+                                        else -> "Mirror connected"
+                                    }
+                                } else {
+                                    "${store.mirrorTransportDisplayName(next)} unavailable"
+                                }
+                            }
                         }
                     },
                     onToggleSwipeControls = {
@@ -1296,11 +1378,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     override fun onVram(vram: ByteArray) {
                         if (!isLiveMirrorActive) {
                             val copy = vram.copyOf()
+                            val now = SystemClock.uptimeMillis()
                             latestVram = copy
+                            updateAodStableVram(copy, now)
                             WearLiveVramCache.put(prepared.item.id, copy)
                             attentionDetector.onVram(copy)
                             if (isAmbientState) {
-                                notifyAmbientFrameIfNeeded(SystemClock.uptimeMillis())
+                                notifyAmbientFrameIfNeeded(now)
                             } else {
                                 runOnUiThread { viewRef?.get()?.updateVram(copy) }
                             }
@@ -1308,7 +1392,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     }
                     override fun onAudioBatch(packedEvents: ByteArray) {
                         if (!isLiveMirrorActive) {
-                            attentionDetector.onAudioBatch(packedEvents)
                             if (!isAmbientState) audioEngine.submitBatch(packedEvents)
                         }
                     }
@@ -1407,6 +1490,7 @@ private fun WearQuickMenu(
     activeId: String?,
     fullScreenLcd: Boolean,
     liveMirror: Boolean,
+    mirrorTransportLabel: String,
     swipeControls: Boolean,
     wfFullScreen: Boolean,
     wfArcIcons: Boolean,
@@ -1418,6 +1502,7 @@ private fun WearQuickMenu(
     muted: Boolean,
     onToggleAttentionAlerts: () -> Unit,
     onToggleLiveMirror: () -> Unit,
+    onCycleMirrorTransport: () -> Unit,
     onToggleSwipeControls: () -> Unit,
     onToggleFullScreen: () -> Unit,
     onToggleWatchFaceShell: () -> Unit,
@@ -1460,6 +1545,16 @@ private fun WearQuickMenu(
                     text = if (liveMirror) "Mode: Live Phone Mirror" else "Mode: Standalone Watch",
                     fontSize = 11.sp
                 )
+            }
+        }
+        if (liveMirror) {
+            item {
+                FilledTonalButton(onClick = onCycleMirrorTransport, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Mirror Link: $mirrorTransportLabel",
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
         item {

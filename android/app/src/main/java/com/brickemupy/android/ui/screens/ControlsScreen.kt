@@ -434,7 +434,7 @@ fun ControlsScreen(
 
                     SettingToggleRow(
                         title = "Attention Call Notifications",
-                        subtitle = "Send a phone & watch alert when your virtual pet calls for attention",
+                        subtitle = "Send a push notification only when the Tamagotchi Attention icon is illuminated",
                         checked = uiState.prefs.attentionCallNotifications,
                         onCheckedChange = { enabled ->
                             viewModel.setAttentionCallNotifications(enabled)

@@ -466,6 +466,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     isColorSessionActive = false
                     audioEngine.reset()
                     EmugotchiKeepAliveService.stop(appContext)
+                    PhoneWearMirrorHub.setKeepAliveEngineActive(false)
+                    BrickWidgetLiveService.setKeepAliveEngineActive(appContext, false)
                     PhoneWearMirrorService.stopMirror(appContext)
                     PhoneWearMirrorHub.broadcastAudioReset(appContext)
                     PhoneWearMirrorHub.clearLastKnownVram()
@@ -491,6 +493,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     private fun createColorCallbacks(gameId: String): TamaColorCallbacks = object : TamaColorCallbacks {
         override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
             handheldViewRef?.get()?.updateColorFrame(pixelsArgb, width, height)
+            PhoneWearMirrorHub.notifyColorFrameForObservers(gameId, pixelsArgb, width, height)
             if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
                 val now = android.os.SystemClock.uptimeMillis()
                 if (now - lastColorWearPushMs >= 95L) {
@@ -502,7 +505,6 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
 
         override fun onAudioBatch(packedEvents: ByteArray) {
-            attentionDetector.onAudioBatch(packedEvents)
             if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
                 PhoneWearMirrorHub.broadcastAudio(appContext, packedEvents)
             } else {
@@ -548,7 +550,6 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
 
         override fun onAudioBatch(packedEvents: ByteArray) {
-            attentionDetector.onAudioBatch(packedEvents)
             if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
                 PhoneWearMirrorHub.broadcastAudio(appContext, packedEvents)
             } else {
@@ -587,6 +588,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(isPaused = nextPaused, pressedButtonIds = emptySet()) }
         if (nextPaused) {
             EmugotchiKeepAliveService.stop(appContext)
+            PhoneWearMirrorHub.setKeepAliveEngineActive(false)
+            BrickWidgetLiveService.setKeepAliveEngineActive(appContext, false)
             if (isColorSessionActive) colorSession.pause() else bridge.pause()
             audioEngine.reset()
             PhoneWearMirrorHub.broadcastAudioReset(appContext)
@@ -615,8 +618,14 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         val haltedByUser = state.isPaused || state.isStopped
         val keepScreenOff = state.prefs.keepRunningScreenOff && !haltedByUser && active != null && state.missingRomPrompt == null
 
+        PhoneWearMirrorHub.setMainAppForeground(false)
+        BrickWidgetLiveService.setMainAppForeground(false)
+
         if (keepScreenOff && active != null) {
-            // Keep CPU + audio + Attention Call detector alive while phone screen is locked/off!
+            // Keep CPU + audio + Attention Icon detector alive while screen is off, AND passively
+            // mirror live frames + button inputs to any Home Screen Widgets so they NEVER freeze!
+            PhoneWearMirrorHub.setKeepAliveEngineActive(true)
+            BrickWidgetLiveService.setKeepAliveEngineActive(appContext, true)
             EmugotchiKeepAliveService.start(appContext, active.displayName)
             viewModelScope.launch(Dispatchers.IO) {
                 exportCurrentStateBytes()?.let { repository.saveStateBytes(active.id, it) }
@@ -625,7 +634,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        PhoneWearMirrorHub.setMainAppForeground(false)
+        PhoneWearMirrorHub.setKeepAliveEngineActive(false)
+        BrickWidgetLiveService.setKeepAliveEngineActive(appContext, false)
+
         if (!haltedByUser && active != null) {
             if (isColorSessionActive) colorSession.pause() else bridge.pause()
             audioEngine.reset()
@@ -637,6 +648,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         if (hasMirrorWatch) {
             BrickWidgetLiveService.setWearMirrorActive(appContext, true)
             PhoneWearMirrorService.startForWatch(appContext, mirrorNode ?: "network")
+        } else {
+            BrickWidgetLiveService.setWearMirrorActive(appContext, false)
         }
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -645,7 +658,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
             }
 
-            if (!haltedByUser && !hasMirrorWatch && BrickWidgetLiveService.hasAnyWidgets(appContext)) {
+            if (!haltedByUser && BrickWidgetLiveService.hasAnyWidgets(appContext)) {
                 BrickWidgetLiveService.resumeAfterMainApp(appContext)
             }
         }
@@ -674,6 +687,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     fun onActivityResumed() {
         PhoneWearMirrorHub.setMainAppForeground(true)
+        PhoneWearMirrorHub.setKeepAliveEngineActive(false)
+        BrickWidgetLiveService.setKeepAliveEngineActive(appContext, false)
         PhoneWearMirrorService.stopMirror(appContext)
         EmugotchiKeepAliveService.stop(appContext)
         val state = _uiState.value
@@ -960,6 +975,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsStore.setKeepRunningScreenOff(enabled) }
         if (!enabled) {
             EmugotchiKeepAliveService.stop(appContext)
+            PhoneWearMirrorHub.setKeepAliveEngineActive(false)
+            BrickWidgetLiveService.setKeepAliveEngineActive(appContext, false)
         }
     }
 
@@ -1128,7 +1145,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         super.onCleared()
         PhoneWearMirrorHub.setMainAppForeground(false)
+        PhoneWearMirrorHub.setKeepAliveEngineActive(false)
         PhoneWearMirrorHub.registerForegroundInputHandler(null)
+        BrickWidgetLiveService.setMainAppForeground(false)
+        BrickWidgetLiveService.setKeepAliveEngineActive(appContext, false)
         EmugotchiKeepAliveService.stop(appContext)
         colorSession.stop()
         bridge.stopSession()

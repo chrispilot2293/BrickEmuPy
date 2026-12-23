@@ -123,6 +123,29 @@ class WearSyncedStore(private val context: Context) {
         get() = prefs.getBoolean("attention_alerts_enabled", true)
         set(value) = prefs.edit().putBoolean("attention_alerts_enabled", value).apply()
 
+    /**
+     * Manual transport selection for Live Phone Mirror mode:
+     *  - "auto"        : Smart 3-tier fallback (Bluetooth -> Direct Wi-Fi TCP -> Cloud Wi-Fi/Mobile Data)
+     *  - "bluetooth"   : Bluetooth nearby Wearable link only
+     *  - "wifi_mobile" : Direct Wi-Fi TCP / Hotspot or Cloud Wi-Fi & Mobile Data (skips Bluetooth)
+     */
+    var mirrorTransportMode: String
+        get() = prefs.getString("mirror_transport_mode", "auto") ?: "auto"
+        set(value) = prefs.edit().putString("mirror_transport_mode", value).apply()
+
+    fun mirrorTransportDisplayName(mode: String = mirrorTransportMode): String = when (mode) {
+        "bluetooth" -> "Bluetooth"
+        "wifi_mobile" -> "Wi-Fi / Mobile Data"
+        else -> "Auto (BT → Wi-Fi)"
+    }
+
+    fun cycleMirrorTransportMode(): String {
+        val order = listOf("auto", "bluetooth", "wifi_mobile")
+        val next = order[(order.indexOf(mirrorTransportMode) + 1) % order.size]
+        mirrorTransportMode = next
+        return next
+    }
+
     var watchFaceFullScreenLcd: Boolean
         get() = prefs.getBoolean("wf_full_screen_lcd", true)
         set(value) = prefs.edit().putBoolean("wf_full_screen_lcd", value).apply()

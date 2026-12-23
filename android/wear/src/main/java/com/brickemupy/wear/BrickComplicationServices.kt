@@ -356,7 +356,7 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
 
     companion object {
         private const val INTERACTIVE_SIZE = 200
-        private const val AMBIENT_SIZE = 180
+        private const val AMBIENT_SIZE = 260
         @Volatile
         private var cachedAmbientBmp: Bitmap? = null
         @Volatile

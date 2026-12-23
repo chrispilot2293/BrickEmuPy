@@ -90,6 +90,18 @@ class BrickSvgScene(
     // Reusable per-scene paints & cached circular-arc geometry (zero allocations in watch onDraw!)
     private val sceneFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val sceneStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val aodFillPaint = Paint().apply {
+        style = Paint.Style.FILL
+        isAntiAlias = false
+        isDither = false
+        isFilterBitmap = false
+    }
+    private val aodStrokePaint = Paint().apply {
+        style = Paint.Style.STROKE
+        isAntiAlias = false
+        isDither = false
+        isFilterBitmap = false
+    }
     private val sceneBmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val sceneTmpRect = RectF()
 
@@ -469,22 +481,31 @@ class BrickSvgScene(
             val scale = min(innerW / src.width().coerceAtLeast(1f), innerH / src.height().coerceAtLeast(1f))
             val drawW = src.width() * scale
             val drawH = src.height() * scale
-            val left = cx - drawW * 0.5f + burnInShiftX
-            val top = innerTop + (innerH - drawH) * 0.5f + burnInShiftY
+            val shiftX = kotlin.math.round(burnInShiftX)
+            val shiftY = kotlin.math.round(burnInShiftY)
+            val left = kotlin.math.round(cx - drawW * 0.5f) + shiftX
+            val top = kotlin.math.round(innerTop + (innerH - drawH) * 0.5f) + shiftY
 
             canvas.translate(left - src.left * scale, top - src.top * scale)
             canvas.scale(scale, scale)
 
             if (ramSize > 0 || useSegmentOpacities) {
                 val aodColor = (0xFF shl 24) or (ambientPixelColor and 0x00FFFFFF)
-                fillPaint.color = aodColor
-                strokePaint.color = aodColor
+                aodFillPaint.color = aodColor
+                aodStrokePaint.color = aodColor
+                val pad = (0.28f / scale).coerceAtLeast(0f)
                 for (seg in segments) {
                     val active = if (useSegmentOpacities) seg.currentOpacity > 0.15f else (
                         seg.ramByte < ramSize && (((vram!![seg.ramByte].toInt() ushr seg.ramBit) and 1) == 1)
                         )
                     if (active) {
-                        drawSegmentFast(canvas, seg, fillPaint, strokePaint)
+                        if (seg.isFilledRectOnly) {
+                            val p = min(pad, seg.bounds.width() * 0.08f)
+                            sceneTmpRect.set(seg.bounds.left - p, seg.bounds.top - p, seg.bounds.right + p, seg.bounds.bottom + p)
+                            canvas.drawRect(sceneTmpRect, aodFillPaint)
+                        } else {
+                            drawSegmentFast(canvas, seg, aodFillPaint, aodStrokePaint)
+                        }
                     }
                 }
             }
@@ -609,7 +630,7 @@ class BrickSvgScene(
         val matH = mat.height().coerceAtLeast(1f)
         val matAspect = matW / matH
 
-        val iconTargetSize = (diameter * 0.068f).coerceIn(15f, 34f)
+        val iconTargetSize = (diameter * 0.085f).coerceIn(19f, 43f)
         val edgePad = diameter * 0.010f
         val trueArcR = (radius - iconTargetSize * 0.54f - edgePad).coerceAtLeast(radius * 0.72f)
 
@@ -622,7 +643,7 @@ class BrickSvgScene(
         val topRy = (baseCy - yTopMin).coerceIn(radius * 0.45f, trueArcR)
         val botRy = (yBotMax - baseCy).coerceIn(radius * 0.45f, trueArcR)
 
-        val halfSpanDeg = if (matAspect >= 1.35f) 44f else 34f
+        val halfSpanDeg = if (matAspect >= 1.35f) 46f else 38f
         val placedIconRects = ArrayList<RectF>(layout.topIcons.size + layout.bottomIcons.size)
 
         fun computeArcPositions(
@@ -727,8 +748,8 @@ class BrickSvgScene(
         val radius = diameter * 0.5f
         val baseCx = drawBounds.centerX()
         val baseCy = drawBounds.centerY()
-        val shiftX = if (isAmbient) burnInShiftX else 0f
-        val shiftY = if (isAmbient) burnInShiftY else 0f
+        val shiftX = if (isAmbient) kotlin.math.round(burnInShiftX) else 0f
+        val shiftY = if (isAmbient) kotlin.math.round(burnInShiftY) else 0f
         val cx = baseCx + shiftX
         val cy = baseCy + shiftY
 
@@ -739,8 +760,8 @@ class BrickSvgScene(
         val contrast = style.pixelContrast.coerceIn(0.4f, 1.0f)
         val ramSize = vram?.size ?: 0
 
-        val fillPaint = sceneFillPaint
-        val strokePaint = sceneStrokePaint
+        val fillPaint = if (isAmbient) aodFillPaint else sceneFillPaint
+        val strokePaint = if (isAmbient) aodStrokePaint else sceneStrokePaint
         val bmpPaint = sceneBmpPaint
 
         // 1. Edge-to-edge circular LCD reflector (skipped in pure-black AMOLED AOD)
@@ -763,7 +784,9 @@ class BrickSvgScene(
 
         // 3. Draw central Dot-Matrix Grid (ghost + active pixels via ultra-fast drawRect path)
         canvas.save()
-        canvas.translate(matRect.left + shiftX - mat.left * matScale, matRect.top + shiftY - mat.top * matScale)
+        val tx = if (isAmbient) kotlin.math.round(matRect.left) + shiftX else matRect.left + shiftX
+        val ty = if (isAmbient) kotlin.math.round(matRect.top) + shiftY else matRect.top + shiftY
+        canvas.translate(tx - mat.left * matScale, ty - mat.top * matScale)
         canvas.scale(matScale, matScale)
 
         if (!isAmbient && ghostAlpha > 0) {
@@ -800,6 +823,7 @@ class BrickSvgScene(
                 val colorInt = baseRgb or (activeAlpha shl 24)
                 fillPaint.color = colorInt
                 strokePaint.color = colorInt
+                val aodPad = if (isAmbient) (0.28f / matScale).coerceAtLeast(0f) else 0f
                 val segs = layout.matrixSegments
                 for (i in segs.indices) {
                     val seg = segs[i]
@@ -808,7 +832,18 @@ class BrickSvgScene(
                         )
                     if (active) {
                         if (seg.isFilledRectOnly) {
-                            canvas.drawRect(seg.bounds, fillPaint)
+                            if (isAmbient && aodPad > 0f) {
+                                val p = min(aodPad, seg.bounds.width() * 0.08f)
+                                sceneTmpRect.set(
+                                    seg.bounds.left - p,
+                                    seg.bounds.top - p,
+                                    seg.bounds.right + p,
+                                    seg.bounds.bottom + p
+                                )
+                                canvas.drawRect(sceneTmpRect, fillPaint)
+                            } else {
+                                canvas.drawRect(seg.bounds, fillPaint)
+                            }
                         } else {
                             drawSegmentFast(canvas, seg, fillPaint, strokePaint)
                         }
@@ -828,7 +863,9 @@ class BrickSvgScene(
                 val scale = min(iconTargetSize / bw, iconTargetSize / bh)
 
                 canvas.save()
-                canvas.translate(ix + shiftX, iy + shiftY)
+                val drawIx = if (isAmbient) kotlin.math.round(ix) + shiftX else ix + shiftX
+                val drawIy = if (isAmbient) kotlin.math.round(iy) + shiftY else iy + shiftY
+                canvas.translate(drawIx, drawIy)
                 canvas.scale(scale, scale)
                 canvas.translate(-b.centerX(), -b.centerY())
 

@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        com.brickemupy.android.widget.BrickWidgetLiveService.setMainAppForeground(false)
         viewModel.onActivityPaused()
     }
 

@@ -52,6 +52,10 @@ class PhoneWearMirrorService : Service() {
         private const val CHANNEL_ID = "brickemupy_wear_mirror"
         private const val NOTIFICATION_ID = 4202
 
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
         fun startForWatch(context: Context, nodeId: String) {
             val intent = Intent(context.applicationContext, PhoneWearMirrorService::class.java).apply {
                 action = ACTION_START_MIRROR
@@ -105,6 +109,7 @@ class PhoneWearMirrorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         NetworkMirrorServer.start(applicationContext)
         bridge = EmulatorBridge(applicationContext)
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -242,6 +247,7 @@ class PhoneWearMirrorService : Service() {
                         autoSync = prefs.autoSyncClock,
                         cb = object : TamaColorCallbacks {
                             override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
+                                PhoneWearMirrorHub.notifyColorFrameForObservers(entry.id, pixelsArgb, width, height)
                                 val now = android.os.SystemClock.uptimeMillis()
                                 if (now - lastEncMs >= 85L && PhoneWearMirrorHub.hasAnyWearConsumers()) {
                                     lastEncMs = now
@@ -313,6 +319,7 @@ class PhoneWearMirrorService : Service() {
     }
 
     private fun persistAndStop() {
+        isServiceRunning = false
         PhoneWearMirrorHub.registerBackgroundInputHandler(null)
         PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
         persistCurrentState()
@@ -327,6 +334,7 @@ class PhoneWearMirrorService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         PhoneWearMirrorHub.registerBackgroundInputHandler(null)
         persistCurrentState()
         runCatching { colorSession.stop() }

@@ -23,6 +23,7 @@ import com.brickemupy.android.MainActivity
 import com.brickemupy.android.R
 import com.brickemupy.android.data.GameRepository
 import com.brickemupy.android.data.SettingsStore
+import com.brickemupy.android.emulation.AttentionCallDetector
 import com.brickemupy.android.emulation.AudioEngine
 import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.emulation.EmulatorCallbacks
@@ -30,13 +31,17 @@ import com.brickemupy.android.emulation.TamaColorCallbacks
 import com.brickemupy.android.emulation.TamaColorSession
 import com.brickemupy.android.model.LcdStyleConfig
 import com.brickemupy.android.renderer.BrickSvgScene
+import com.brickemupy.android.util.PhoneAttentionNotifier
 import com.brickemupy.android.wearsync.PhoneWearMirrorHub
+import com.brickemupy.android.wearsync.PhoneWearMirrorService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,13 +50,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Streamlined Real-Time Home Screen Widget Service:
+ * Self-Healing Real-Time Home Screen Widget Service:
  *  - Drives continuous live LCD updates (~6.5 FPS, deduplicated via lastPushedVram) & 44.1 kHz audio
- *    using single-layout partiallyUpdateAppWidget() so BroadcastReceiver button PendingIntents NEVER break.
+ *    using single-layout partiallyUpdateAppWidget() + periodic full updateAppWidget() self-healing
+ *    so launchers NEVER freeze or drop widget button PendingIntents over time!
  *  - Supports BOTH classic BrickEmuPy Python cores AND native-C S1C33 Color Tamagotchis!
- *  - COMPLETELY tears down all widget CPU & AudioEngine threads whenever MainActivity is in
- *    the foreground or PhoneWearMirrorService is active, protected by a Mutex so there is ZERO
- *    CPython GIL contention, ZERO competing AudioTrack threads, and ZERO main-app lag!
+ *  - Zero thread contention: yields local Python/Audio threads whenever MainActivity is foreground,
+ *    Keep-Running-Screen-Off is active, or PhoneWearMirrorService is active — while passively
+ *    mirroring live frames & routing widget clicks straight into the active engine so the widget
+ *    NEVER freezes on the home screen!
+ *  - Built-in 5-second Watchdog verifies live PowerManager.isInteractive, clears stale flags,
+ *    renews wake lock, recovers stalled emulator threads, and re-binds launcher RemoteViews.
  */
 class BrickWidgetLiveService : Service() {
 
@@ -68,20 +77,67 @@ class BrickWidgetLiveService : Service() {
         private const val CHANNEL_ID = "brickemupy_live_widget"
         private const val NOTIFICATION_ID = 4201
         private const val MIN_FRAME_PUSH_INTERVAL_MS = 150L
+        private const val WATCHDOG_INTERVAL_MS = 5_000L
+        private const val FULL_REBIND_INTERVAL_MS = 30_000L
+        private const val STALL_RESUME_THRESHOLD_MS = 4_500L
+        private const val STALL_REBUILD_THRESHOLD_MS = 9_000L
 
         @Volatile
         private var activeInstance: BrickWidgetLiveService? = null
         @Volatile
         private var mainAppForeground: Boolean = false
         @Volatile
+        private var keepAliveEngineActive: Boolean = false
+        @Volatile
         private var wearMirrorActive: Boolean = false
 
+        fun isExternalEngineRunning(): Boolean {
+            if (wearMirrorActive && !PhoneWearMirrorService.isServiceRunning) {
+                wearMirrorActive = false
+            }
+            return keepAliveEngineActive || (wearMirrorActive && PhoneWearMirrorService.isServiceRunning)
+        }
+
+        fun setMainAppForeground(foreground: Boolean) {
+            mainAppForeground = foreground
+            if (foreground) {
+                activeInstance?.yieldLocalEngines()
+            }
+        }
+
+        fun setKeepAliveEngineActive(context: Context, active: Boolean) {
+            keepAliveEngineActive = active
+            val svc = activeInstance
+            if (active) {
+                svc?.yieldLocalEngines()
+                if (!mainAppForeground && hasAnyWidgets(context)) {
+                    if (svc != null) {
+                        svc.scheduleEnsureDisplayTargets()
+                    } else {
+                        startOrSync(context)
+                    }
+                }
+            } else if (!mainAppForeground && hasAnyWidgets(context)) {
+                if (svc != null) {
+                    svc.scheduleSyncAndStart()
+                } else {
+                    startOrSync(context)
+                }
+            }
+        }
+
         fun dispatchButtonPressDirect(appWidgetId: Int, buttonId: String): Boolean {
-            if (mainAppForeground) return false
-            val svc = activeInstance ?: return false
-            if (wearMirrorActive && PhoneWearMirrorHub.dispatchRemoteInput("PULSE:$buttonId")) {
+            // A Home Screen widget click proves the user is on the Home Screen, not inside MainActivity.
+            mainAppForeground = false
+            if (isExternalEngineRunning() &&
+                PhoneWearMirrorHub.dispatchRemoteInput("PULSE:$buttonId", routeAudioToWatch = false)
+            ) {
+                activeInstance?.let { svc ->
+                    svc.scheduleEnsureDisplayTargets()
+                }
                 return true
             }
+            val svc = activeInstance ?: return false
             val rt = svc.runtimes[appWidgetId] ?: return false
             svc.handleDirectButtonPress(rt, buttonId)
             return true
@@ -118,6 +174,35 @@ class BrickWidgetLiveService : Service() {
             launchService(context, intent)
         }
 
+        /**
+         * Called on explicit user Home Screen widget interaction (button tap / refresh tap):
+         * clears any stale foreground/mirror flags and guarantees the live service wakes up!
+         */
+        fun forceWakeAndSync(context: Context, appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID) {
+            mainAppForeground = false
+            if (wearMirrorActive && !PhoneWearMirrorService.isServiceRunning) {
+                wearMirrorActive = false
+            }
+            if (!hasAnyWidgets(context)) return
+            val svc = activeInstance
+            if (svc != null) {
+                svc.screenOn.set(true)
+                if (isExternalEngineRunning()) {
+                    svc.scheduleEnsureDisplayTargets()
+                } else {
+                    svc.scheduleSyncAndStart(forceRebuildId = appWidgetId)
+                }
+                return
+            }
+            val intent = Intent(context.applicationContext, BrickWidgetLiveService::class.java).apply {
+                action = ACTION_START_OR_SYNC
+                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    putExtra(BrickWidgetProvider.EXTRA_WIDGET_ID, appWidgetId)
+                }
+            }
+            launchService(context, intent)
+        }
+
         fun notifyWidgetDeleted(context: Context, appWidgetId: Int) {
             val svc = activeInstance
             if (svc != null) {
@@ -140,17 +225,17 @@ class BrickWidgetLiveService : Service() {
 
         /**
          * Called immediately when MainActivity enters foreground: marks mainAppForeground=true and
-         * completely shuts down all widget Python + AudioEngine threads so MainActivity has 100%
-         * exclusive access to CPython's GIL and Android's audio mixer with zero lag!
+         * completely shuts down all local widget Python + AudioEngine threads so MainActivity has
+         * 100% exclusive access to CPython's GIL and Android's audio mixer with zero lag!
          */
         fun pauseForMainApp(context: Context) {
             mainAppForeground = true
-            activeInstance?.yieldCompletelyForForeground()
+            activeInstance?.yieldLocalEngines()
         }
 
         fun resumeAfterMainApp(context: Context) {
             mainAppForeground = false
-            if (wearMirrorActive || !hasAnyWidgets(context)) return
+            if (!hasAnyWidgets(context)) return
             val intent = Intent(context.applicationContext, BrickWidgetLiveService::class.java).apply {
                 action = ACTION_RESUME_AFTER_MAIN_APP
             }
@@ -162,7 +247,10 @@ class BrickWidgetLiveService : Service() {
             if (!hasAnyWidgets(context)) return
             val svc = activeInstance
             if (active) {
-                svc?.yieldCompletelyForForeground()
+                svc?.yieldLocalEngines()
+                if (!mainAppForeground) {
+                    if (svc != null) svc.scheduleEnsureDisplayTargets() else startOrSync(context)
+                }
             } else if (!mainAppForeground) {
                 if (svc != null) {
                     svc.scheduleSyncAndStart()
@@ -199,11 +287,34 @@ class BrickWidgetLiveService : Service() {
         val bridge: EmulatorBridge,
         val colorSession: TamaColorSession?,
         val audioEngine: AudioEngine,
+        val attentionDetector: AttentionCallDetector,
         var lcdStyle: LcdStyleConfig,
         @Volatile var bmpW: Int,
         @Volatile var bmpH: Int,
         @Volatile var soundEnabled: Boolean,
         val lastPushMs: AtomicLong = AtomicLong(0L),
+        val lastFullRebindMs: AtomicLong = AtomicLong(SystemClock.uptimeMillis()),
+        val lastCallbackMs: AtomicLong = AtomicLong(SystemClock.uptimeMillis()),
+        val renderInFlight: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var lastVram: ByteArray? = null,
+        @Volatile var lastPushedVram: ByteArray? = null
+    )
+
+    /**
+     * Lightweight display-only mirror target (zero Python/CPU threads!) used to keep the Home Screen
+     * Widget updating live while EmulatorViewModel (Keep Running Screen Off) or PhoneWearMirrorService
+     * owns the active emulator engine!
+     */
+    private class PassiveMirrorTarget(
+        val appWidgetId: Int,
+        val gameId: String,
+        val config: BrickWidgetConfig,
+        val scene: BrickSvgScene,
+        var lcdStyle: LcdStyleConfig,
+        val bmpW: Int,
+        val bmpH: Int,
+        val lastPushMs: AtomicLong = AtomicLong(0L),
+        val lastFullRebindMs: AtomicLong = AtomicLong(SystemClock.uptimeMillis()),
         val renderInFlight: AtomicBoolean = AtomicBoolean(false),
         @Volatile var lastVram: ByteArray? = null,
         @Volatile var lastPushedVram: ByteArray? = null
@@ -212,20 +323,33 @@ class BrickWidgetLiveService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val runtimeMutex = Mutex()
     private val runtimes = ConcurrentHashMap<Int, WidgetRuntime>()
+    private val passiveTargets = ConcurrentHashMap<Int, PassiveMirrorTarget>()
     private val screenOn = AtomicBoolean(true)
     @Volatile
     private var globalMuted: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var watchdogJob: Job? = null
+
+    private fun isScreenInteractive(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val live = pm?.isInteractive ?: screenOn.get()
+        screenOn.set(live)
+        return live
+    }
 
     private fun shouldEmulateLocally(): Boolean =
-        screenOn.get() && !mainAppForeground && !wearMirrorActive
+        isScreenInteractive() && !mainAppForeground && !isExternalEngineRunning()
+
+    private fun shouldMirrorExternally(): Boolean =
+        isScreenInteractive() && !mainAppForeground && isExternalEngineRunning()
 
     private fun updateWakeLock() {
         val shouldHold = shouldEmulateLocally() && runtimes.isNotEmpty()
         runCatching {
             val wl = wakeLock ?: return
             if (shouldHold) {
-                if (!wl.isHeld) wl.acquire(30 * 60 * 1000L)
+                // Re-acquire with 10m lease cleanly on every watchdog tick while active
+                wl.acquire(10 * 60 * 1000L)
             } else {
                 if (wl.isHeld) wl.release()
             }
@@ -237,12 +361,14 @@ class BrickWidgetLiveService : Service() {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOn.set(false)
-                    yieldCompletelyForForeground()
+                    yieldLocalEngines()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     screenOn.set(true)
                     if (shouldEmulateLocally()) {
                         scheduleSyncAndStart()
+                    } else if (shouldMirrorExternally()) {
+                        scheduleEnsureDisplayTargets()
                     }
                 }
             }
@@ -268,10 +394,101 @@ class BrickWidgetLiveService : Service() {
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
         PhoneWearMirrorHub.registerVramMirrorObserver { gameId, vram ->
-            if (!screenOn.get() || mainAppForeground) return@registerVramMirrorObserver
+            if (mainAppForeground || !isScreenInteractive()) return@registerVramMirrorObserver
             for (rt in runtimes.values) {
                 if (rt.gameId == gameId) {
                     pushFrameIfChanged(rt, vram)
+                }
+            }
+            for (pt in passiveTargets.values) {
+                if (pt.gameId == gameId) {
+                    pushPassiveVramIfChanged(pt, vram)
+                }
+            }
+        }
+
+        PhoneWearMirrorHub.registerColorMirrorObserver { gameId, pixels, w, h ->
+            if (mainAppForeground || !isScreenInteractive()) return@registerColorMirrorObserver
+            for (pt in passiveTargets.values) {
+                if (pt.gameId == gameId) {
+                    pushPassiveColorFrame(pt, pixels, w, h)
+                }
+            }
+        }
+
+        startWatchdog()
+    }
+
+    /**
+     * Self-healing 5-second watchdog:
+     *  - Keeps screen state & wearMirrorActive synchronized with live OS state
+     *  - Automatically restarts local widget runtimes if empty or if a Python/C thread stalled
+     *  - Renews wake lock & performs periodic full updateAppWidget() re-binds every 30 s so
+     *    launchers NEVER freeze or drop widget button PendingIntents over time!
+     */
+    private fun startWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch {
+            while (isActive) {
+                delay(WATCHDOG_INTERVAL_MS)
+                if (!hasAnyWidgets(applicationContext)) {
+                    runtimeMutex.withLock {
+                        stopAllRuntimesLocked(persist = false)
+                        clearPassiveTargetsLocked()
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    break
+                }
+
+                // Clear stale wearMirrorActive if PhoneWearMirrorService is no longer alive
+                if (wearMirrorActive && !PhoneWearMirrorService.isServiceRunning) {
+                    wearMirrorActive = false
+                }
+
+                if (!isScreenInteractive() || mainAppForeground) continue
+
+                if (isExternalEngineRunning()) {
+                    if (passiveTargets.isEmpty()) {
+                        scheduleEnsureDisplayTargets()
+                    }
+                    continue
+                }
+
+                // Local emulation should be running right now!
+                if (runtimes.isEmpty()) {
+                    scheduleSyncAndStart()
+                    continue
+                }
+
+                updateWakeLock()
+                val now = SystemClock.uptimeMillis()
+                val mgr = AppWidgetManager.getInstance(applicationContext)
+
+                for (rt in runtimes.values.toList()) {
+                    val silentMs = now - rt.lastCallbackMs.get()
+                    if (silentMs >= STALL_REBUILD_THRESHOLD_MS) {
+                        scheduleSyncAndStart(forceRebuildId = rt.appWidgetId)
+                        continue
+                    } else if (silentMs >= STALL_RESUME_THRESHOLD_MS) {
+                        if (rt.isColor) rt.colorSession?.resume() else rt.bridge.resume()
+                    }
+
+                    // Periodic full updateAppWidget() self-heal every 30 s so launcher host never drops partial updates
+                    if (now - rt.lastFullRebindMs.get() >= FULL_REBIND_INTERVAL_MS) {
+                        rt.lastFullRebindMs.set(now)
+                        runCatching {
+                            BrickWidgetProvider.renderAndPushWidget(
+                                context = applicationContext,
+                                appWidgetManager = mgr,
+                                appWidgetId = rt.appWidgetId,
+                                pressButtonId = null,
+                                forceStep = false,
+                                scene = rt.scene,
+                                vramOverride = rt.lastVram
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -279,7 +496,8 @@ class BrickWidgetLiveService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        if (!mainAppForeground && hasAnyWidgets(applicationContext)) {
+        mainAppForeground = false
+        if (hasAnyWidgets(applicationContext)) {
             startOrSync(applicationContext)
         }
     }
@@ -297,23 +515,34 @@ class BrickWidgetLiveService : Service() {
         when (action) {
             ACTION_STOP_SERVICE -> {
                 scope.launch {
-                    runtimeMutex.withLock { stopAllRuntimesLocked(persist = true) }
+                    runtimeMutex.withLock {
+                        stopAllRuntimesLocked(persist = true)
+                        clearPassiveTargetsLocked()
+                    }
                 }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_PAUSE_FOR_MAIN_APP -> {
-                yieldCompletelyForForeground()
+                yieldLocalEngines()
             }
             ACTION_WEAR_MIRROR_STATE -> {
                 val active = intent?.getBooleanExtra(EXTRA_MIRROR_ACTIVE, false) ?: false
                 wearMirrorActive = active
-                if (active) yieldCompletelyForForeground() else scheduleSyncAndStart()
+                if (active) {
+                    yieldLocalEngines()
+                    if (shouldMirrorExternally()) scheduleEnsureDisplayTargets()
+                } else {
+                    scheduleSyncAndStart()
+                }
             }
             ACTION_RESUME_AFTER_MAIN_APP -> {
+                mainAppForeground = false
                 if (shouldEmulateLocally()) {
                     scheduleSyncAndStart(forceRebuildAll = true)
+                } else if (shouldMirrorExternally()) {
+                    scheduleEnsureDisplayTargets()
                 }
             }
             ACTION_WIDGET_DELETED -> {
@@ -330,6 +559,8 @@ class BrickWidgetLiveService : Service() {
             ACTION_START_OR_SYNC -> {
                 if (shouldEmulateLocally()) {
                     scheduleSyncAndStart(forceRebuildId = targetId)
+                } else if (shouldMirrorExternally()) {
+                    scheduleEnsureDisplayTargets()
                 }
             }
         }
@@ -337,11 +568,10 @@ class BrickWidgetLiveService : Service() {
     }
 
     /**
-     * Immediately stops every running widget Python CPU thread and AudioEngine thread so zero
-     * background threads compete with MainActivity or waste battery while screen is off.
+     * Immediately stops every running local widget Python CPU thread and AudioEngine thread so zero
+     * background threads compete with MainActivity, KeepAlive, or PhoneWearMirrorService.
      */
-    private fun yieldCompletelyForForeground() {
-        // Instantly mute & signal threads to stop even before mutex acquisition
+    private fun yieldLocalEngines() {
         for (rt in runtimes.values) {
             rt.audioEngine.setMuted(true)
             rt.audioEngine.reset()
@@ -352,6 +582,22 @@ class BrickWidgetLiveService : Service() {
             runtimeMutex.withLock {
                 if (!shouldEmulateLocally()) {
                     stopAllRuntimesLocked(persist = true)
+                }
+                if (shouldMirrorExternally()) {
+                    ensurePassiveTargetsLocked()
+                } else if (mainAppForeground || !isScreenInteractive()) {
+                    clearPassiveTargetsLocked()
+                }
+            }
+        }
+    }
+
+    private fun scheduleEnsureDisplayTargets() {
+        scope.launch {
+            runtimeMutex.withLock {
+                if (shouldMirrorExternally()) {
+                    stopAllRuntimesLocked(persist = false)
+                    ensurePassiveTargetsLocked()
                 }
             }
         }
@@ -365,8 +611,12 @@ class BrickWidgetLiveService : Service() {
             runtimeMutex.withLock {
                 if (!shouldEmulateLocally()) {
                     stopAllRuntimesLocked(persist = false)
+                    if (shouldMirrorExternally()) {
+                        ensurePassiveTargetsLocked()
+                    }
                     return@withLock
                 }
+                clearPassiveTargetsLocked()
                 syncActiveWidgetsLocked(forceRebuildId, forceRebuildAll)
             }
         }
@@ -375,7 +625,8 @@ class BrickWidgetLiveService : Service() {
     private fun handleDirectButtonPress(rt: WidgetRuntime, buttonId: String) {
         scope.launch {
             if (!shouldEmulateLocally()) return@launch
-            if (!screenOn.get()) screenOn.set(true)
+            screenOn.set(true)
+            rt.attentionDetector.onUserInput()
             if (rt.isColor) rt.colorSession?.resume() else rt.bridge.resume()
             rt.audioEngine.setMuted(globalMuted || !rt.soundEnabled)
             updateWakeLock()
@@ -414,13 +665,81 @@ class BrickWidgetLiveService : Service() {
             runtimeMutex.withLock {
                 if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                     stopRuntimeLocked(appWidgetId, persist = false)
+                    passiveTargets.remove(appWidgetId)?.scene?.recycle()
                 }
                 if (!hasAnyWidgets(this@BrickWidgetLiveService)) {
                     stopAllRuntimesLocked(persist = false)
+                    clearPassiveTargetsLocked()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
             }
+        }
+    }
+
+    private suspend fun ensurePassiveTargetsLocked() {
+        val mgr = AppWidgetManager.getInstance(applicationContext)
+        val ids = mgr.getAppWidgetIds(ComponentName(applicationContext, BrickWidgetProvider::class.java))
+        if (ids.isEmpty()) {
+            clearPassiveTargetsLocked()
+            return
+        }
+        val prefs = runCatching { SettingsStore(applicationContext).stateFlow.first() }.getOrNull() ?: return
+        val repo = GameRepository(applicationContext)
+        val catalog = runCatching { repo.loadCatalog(prefs) }.getOrDefault(emptyList())
+
+        val validSet = ids.toSet()
+        for (oldId in passiveTargets.keys.toList()) {
+            if (oldId !in validSet) passiveTargets.remove(oldId)?.scene?.recycle()
+        }
+
+        for (id in ids.take(1)) {
+            val cfg = WidgetPreferences.load(applicationContext, id)
+            val targetGame = catalog.firstOrNull { it.id == cfg?.gameId && it.isPlayable }
+                ?: catalog.firstOrNull { it.id == prefs.lastGameId && it.isPlayable }
+                ?: catalog.firstOrNull { it.isPlayable }
+                ?: continue
+            val effectiveCfg = cfg ?: BrickWidgetConfig(
+                appWidgetId = id,
+                gameId = targetGame.id,
+                gameTitle = targetGame.displayName
+            )
+            val existing = passiveTargets[id]
+            if (existing != null && existing.gameId == targetGame.id && existing.config == effectiveCfg) {
+                existing.lcdStyle = prefs.lcdStyleFor(targetGame.id)
+                continue
+            }
+            existing?.scene?.recycle()
+            val prepared = runCatching { repo.prepareSession(targetGame, prefs) }.getOrNull() ?: continue
+            val effectiveFullLcd = effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons
+            val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(prepared.svgScene, effectiveFullLcd)
+            val initialVram = PhoneWearMirrorHub.getLastKnownVram().takeIf { it.first == targetGame.id }?.second
+                ?: repo.loadVramSnapshot(targetGame.id)
+            passiveTargets[id] = PassiveMirrorTarget(
+                appWidgetId = id,
+                gameId = targetGame.id,
+                config = effectiveCfg,
+                scene = prepared.svgScene,
+                lcdStyle = prefs.lcdStyleFor(targetGame.id),
+                bmpW = bw,
+                bmpH = bh,
+                lastVram = initialVram
+            )
+            BrickWidgetProvider.renderAndPushWidget(
+                context = applicationContext,
+                appWidgetManager = mgr,
+                appWidgetId = id,
+                pressButtonId = null,
+                forceStep = false,
+                scene = prepared.svgScene,
+                vramOverride = initialVram
+            )
+        }
+    }
+
+    private fun clearPassiveTargetsLocked() {
+        for (id in passiveTargets.keys.toList()) {
+            passiveTargets.remove(id)?.scene?.recycle()
         }
     }
 
@@ -461,7 +780,6 @@ class BrickWidgetLiveService : Service() {
         val existing = runtimes[appWidgetId]
         val cfg = WidgetPreferences.load(applicationContext, appWidgetId)
         val prefs = runCatching { SettingsStore(applicationContext).stateFlow.first() }.getOrNull() ?: return
-        // Re-check after suspend point — MainActivity may have resumed while reading prefs!
         if (!shouldEmulateLocally()) return
 
         val repo = GameRepository(applicationContext)
@@ -483,9 +801,11 @@ class BrickWidgetLiveService : Service() {
         val effectiveFullLcd = effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons
         if (existing != null && existing.gameId == targetGame.id && existing.config == effectiveCfg) {
             existing.lcdStyle = prefs.lcdStyleFor(targetGame.id)
+            existing.attentionDetector.setEnabled(prefs.attentionCallNotifications)
             val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(existing.scene, effectiveFullLcd)
             existing.bmpW = bw
             existing.bmpH = bh
+            existing.lastFullRebindMs.set(SystemClock.uptimeMillis())
             BrickWidgetProvider.renderAndPushWidget(
                 context = applicationContext,
                 appWidgetManager = mgr,
@@ -497,7 +817,7 @@ class BrickWidgetLiveService : Service() {
             )
             if (shouldEmulateLocally()) {
                 existing.audioEngine.setMuted(globalMuted || !existing.soundEnabled || prefs.audioMuted)
-                existing.bridge.resume()
+                if (existing.isColor) existing.colorSession?.resume() else existing.bridge.resume()
             }
             updateWakeLock()
             return
@@ -522,6 +842,17 @@ class BrickWidgetLiveService : Service() {
         }
         val bridge = EmulatorBridge(applicationContext)
         val colorSess = if (targetGame.isColorTama) TamaColorSession() else null
+        val attnDetector = AttentionCallDetector { reason ->
+            PhoneAttentionNotifier.notifyAttentionCall(
+                context = applicationContext,
+                gameId = targetGame.id,
+                deviceName = targetGame.displayName,
+                detail = reason
+            )
+        }.apply {
+            setEnabled(prefs.attentionCallNotifications)
+            resetForSession(prepared.svgScene, hasDedicatedAttentionIcon = !targetGame.isColorTama)
+        }
 
         val runtime = WidgetRuntime(
             appWidgetId = appWidgetId,
@@ -533,6 +864,7 @@ class BrickWidgetLiveService : Service() {
             bridge = bridge,
             colorSession = colorSess,
             audioEngine = audio,
+            attentionDetector = attnDetector,
             lcdStyle = prefs.lcdStyleFor(targetGame.id),
             bmpW = bw,
             bmpH = bh,
@@ -569,6 +901,7 @@ class BrickWidgetLiveService : Service() {
                 autoSync = prefs.autoSyncClock,
                 cb = object : TamaColorCallbacks {
                     override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
+                        runtime.lastCallbackMs.set(SystemClock.uptimeMillis())
                         if (!shouldEmulateLocally()) return
                         pushColorFrame(runtime, pixelsArgb, width, height)
                     }
@@ -589,9 +922,12 @@ class BrickWidgetLiveService : Service() {
                 configJson = prepared.resolvedConfigJson,
                 callbacks = object : EmulatorCallbacks {
                     override fun onReady() {
+                        runtime.lastCallbackMs.set(SystemClock.uptimeMillis())
                         if (!shouldEmulateLocally()) bridge.pause()
                     }
                     override fun onVram(vram: ByteArray) {
+                        runtime.lastCallbackMs.set(SystemClock.uptimeMillis())
+                        runtime.attentionDetector.onVram(vram)
                         if (!shouldEmulateLocally()) {
                             runtime.lastVram = vram
                             return
@@ -619,6 +955,94 @@ class BrickWidgetLiveService : Service() {
                 initialStateBytes = savedState,
                 targetFps = 10
             )
+        }
+    }
+
+    private fun pushPassiveVramIfChanged(target: PassiveMirrorTarget, vram: ByteArray) {
+        target.lastVram = vram
+        val prevPushed = target.lastPushedVram
+        if (prevPushed != null && prevPushed.contentEquals(vram)) return
+        val now = SystemClock.uptimeMillis()
+        if (now - target.lastPushMs.get() < MIN_FRAME_PUSH_INTERVAL_MS) return
+        if (!target.renderInFlight.compareAndSet(false, true)) return
+        target.lastPushMs.set(now)
+        val vramCopy = vram.copyOf()
+        target.lastPushedVram = vramCopy
+        val needFullRebind = (now - target.lastFullRebindMs.get()) >= FULL_REBIND_INTERVAL_MS
+
+        scope.launch(Dispatchers.Default) {
+            try {
+                val mgr = AppWidgetManager.getInstance(applicationContext)
+                if (needFullRebind) {
+                    target.lastFullRebindMs.set(now)
+                    BrickWidgetProvider.renderAndPushWidget(
+                        context = applicationContext,
+                        appWidgetManager = mgr,
+                        appWidgetId = target.appWidgetId,
+                        pressButtonId = null,
+                        forceStep = false,
+                        scene = target.scene,
+                        vramOverride = vramCopy
+                    )
+                } else {
+                    val fullLcd = target.config.fullScreenLcd && !target.config.framelessSvgButtons
+                    val bmp = target.scene.renderCompositeBitmap(
+                        outWidth = target.bmpW,
+                        outHeight = target.bmpH,
+                        vram = vramCopy,
+                        style = target.lcdStyle,
+                        fullScreenLcd = fullLcd
+                    )
+                    val layoutRes = if (target.config.framelessSvgButtons) {
+                        R.layout.widget_brick_frameless
+                    } else {
+                        R.layout.widget_brick
+                    }
+                    val partial = RemoteViews(applicationContext.packageName, layoutRes).apply {
+                        setImageViewBitmap(R.id.widget_device_image, bmp)
+                    }
+                    mgr.partiallyUpdateAppWidget(target.appWidgetId, partial)
+                }
+            } catch (_: Throwable) {
+            } finally {
+                target.renderInFlight.set(false)
+            }
+        }
+    }
+
+    private fun pushPassiveColorFrame(target: PassiveMirrorTarget, pixels: IntArray, w: Int, h: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (now - target.lastPushMs.get() < MIN_FRAME_PUSH_INTERVAL_MS) return
+        if (!target.renderInFlight.compareAndSet(false, true)) return
+        target.lastPushMs.set(now)
+        val pxCopy = pixels.copyOf()
+
+        scope.launch(Dispatchers.Default) {
+            try {
+                val fullLcd = target.config.fullScreenLcd && !target.config.framelessSvgButtons
+                val bmp = target.scene.renderCompositeBitmap(
+                    outWidth = target.bmpW,
+                    outHeight = target.bmpH,
+                    vram = null,
+                    style = target.lcdStyle,
+                    fullScreenLcd = fullLcd,
+                    colorFramePixels = pxCopy,
+                    colorW = w,
+                    colorH = h
+                )
+                val layoutRes = if (target.config.framelessSvgButtons) {
+                    R.layout.widget_brick_frameless
+                } else {
+                    R.layout.widget_brick
+                }
+                val partial = RemoteViews(applicationContext.packageName, layoutRes).apply {
+                    setImageViewBitmap(R.id.widget_device_image, bmp)
+                }
+                AppWidgetManager.getInstance(applicationContext).partiallyUpdateAppWidget(target.appWidgetId, partial)
+            } catch (_: Throwable) {
+            } finally {
+                target.renderInFlight.set(false)
+            }
         }
     }
 
@@ -719,9 +1143,13 @@ class BrickWidgetLiveService : Service() {
 
     override fun onDestroy() {
         if (activeInstance === this) activeInstance = null
+        watchdogJob?.cancel()
+        watchdogJob = null
         PhoneWearMirrorHub.registerVramMirrorObserver(null)
+        PhoneWearMirrorHub.registerColorMirrorObserver(null)
         runCatching { unregisterReceiver(screenReceiver) }
         for (id in runtimes.keys.toList()) stopRuntimeLocked(id, persist = true)
+        clearPassiveTargetsLocked()
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
         scope.cancel()

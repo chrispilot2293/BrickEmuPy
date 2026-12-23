@@ -75,6 +75,7 @@ object PhoneWearMirrorHub {
     private val cloudOnlyNodes = ConcurrentHashMap.newKeySet<String>()
     private val networkClients = ConcurrentHashMap.newKeySet<String>()
     private val mainAppForeground = AtomicBoolean(false)
+    private val keepAliveEngineActive = AtomicBoolean(false)
     private val audioRoutedToWatch = AtomicBoolean(false)
     private val forceNextVramPush = AtomicBoolean(false)
     private val lastBtVramSentMs = AtomicLong(0L)
@@ -96,6 +97,8 @@ object PhoneWearMirrorHub {
     private var backgroundInputHandler: ((String) -> Unit)? = null
     @Volatile
     private var vramMirrorObserver: ((String, ByteArray) -> Unit)? = null
+    @Volatile
+    private var colorMirrorObserver: ((String, IntArray, Int, Int) -> Unit)? = null
 
     private val audioLock = Any()
     private val audioOutBuf = ByteArrayOutputStream(8192)
@@ -158,7 +161,10 @@ object PhoneWearMirrorHub {
     fun updateLastKnownVram(gameId: String?, vram: ByteArray) {
         val copy = vram.copyOf()
         lastKnownVram = copy
-        if (gameId != null) lastKnownGameId = gameId
+        if (gameId != null) {
+            lastKnownGameId = gameId
+            vramMirrorObserver?.invoke(gameId, copy)
+        }
     }
 
     fun clearLastKnownVram() {
@@ -200,6 +206,12 @@ object PhoneWearMirrorHub {
         mainAppForeground.set(active)
     }
 
+    fun isKeepAliveEngineActive(): Boolean = keepAliveEngineActive.get()
+
+    fun setKeepAliveEngineActive(active: Boolean) {
+        keepAliveEngineActive.set(active)
+    }
+
     fun setAudioRoutedToWatch(routed: Boolean) {
         val next = routed && hasMirrorWatches()
         audioRoutedToWatch.set(next)
@@ -230,13 +242,21 @@ object PhoneWearMirrorHub {
         vramMirrorObserver = observer
     }
 
+    fun registerColorMirrorObserver(observer: ((String, IntArray, Int, Int) -> Unit)?) {
+        colorMirrorObserver = observer
+    }
+
+    fun notifyColorFrameForObservers(gameId: String, pixelsArgb: IntArray, width: Int, height: Int) {
+        colorMirrorObserver?.invoke(gameId, pixelsArgb, width, height)
+    }
+
     fun dispatchRemoteInput(command: String, routeAudioToWatch: Boolean = true): Boolean {
         if (routeAudioToWatch && hasMirrorWatches()) {
             audioRoutedToWatch.set(true)
         }
         forceNextVramPush.set(true)
         val fg = foregroundInputHandler
-        if (mainAppForeground.get() && fg != null) {
+        if ((mainAppForeground.get() || keepAliveEngineActive.get()) && fg != null) {
             fg.invoke(command)
             return true
         }
@@ -250,7 +270,7 @@ object PhoneWearMirrorHub {
 
     /**
      * Streams a tiny raw VRAM frame (256–512 bytes) to every actively mirroring Wear OS watch
-     * (Bluetooth, Direct Wi-Fi/Network TCP, and Wi-Fi/Mobile Cloud Sync), pushes ~1 Hz live updates
+     * (Bluetooth, Direct Wi-Fi/Network TCP, and Wi-Fi/Mobile Cloud Sync), pushes ~3 Hz live updates
      * to any subscribed WFF Watch Face, and notifies any local widget observer.
      */
     fun broadcastVram(
@@ -614,7 +634,7 @@ class WearSyncManager(private val context: Context) {
             val resId = context.resources.getIdentifier("android_wear_micro_apk", "raw", context.packageName)
             if (resId == 0) return null
             val outDir = File(context.cacheDir, "wear_apk_export").apply { mkdirs() }
-            val outFile = File(outDir, "Emugotchi-WearOS-v2.1.0-signed.apk")
+            val outFile = File(outDir, "Emugotchi-WearOS-v2.1.1-signed.apk")
             context.resources.openRawResource(resId).use { input ->
                 outFile.outputStream().use { output -> input.copyTo(output) }
             }

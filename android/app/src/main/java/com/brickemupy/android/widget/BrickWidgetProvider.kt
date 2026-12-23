@@ -551,7 +551,7 @@ class BrickWidgetProvider : AppWidgetProvider() {
                 scope.launch {
                     try {
                         renderAndPushWidget(appCtx, mgr, widgetId, pressButtonId = btnId, forceStep = true)
-                        BrickWidgetLiveService.startOrSync(appCtx, widgetId)
+                        BrickWidgetLiveService.forceWakeAndSync(appCtx, widgetId)
                     } finally {
                         pendingResult.finish()
                     }
@@ -583,7 +583,7 @@ class BrickWidgetProvider : AppWidgetProvider() {
                 scope.launch {
                     try {
                         renderAndPushWidget(appCtx, mgr, widgetId, pressButtonId = null, forceStep = true)
-                        BrickWidgetLiveService.startOrSync(appCtx, widgetId)
+                        BrickWidgetLiveService.forceWakeAndSync(appCtx, widgetId)
                     } finally {
                         pendingResult.finish()
                     }
