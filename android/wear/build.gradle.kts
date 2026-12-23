@@ -91,8 +91,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 28
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.7.2"
+        versionCode = 13
+        versionName = "1.8.0"
 
         ndk {
             // Python 3.10 on Chaquopy 17.2.0 supports both 32-bit and 64-bit Wear OS watches!

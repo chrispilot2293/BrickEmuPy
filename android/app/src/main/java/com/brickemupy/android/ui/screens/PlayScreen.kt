@@ -37,9 +37,11 @@ import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -169,7 +171,12 @@ fun PlayScreen(
                             } else {
                                 "${g.clockHz / 1000} kHz"
                             }
-                            "${g.core} • $khz • ${if (uiState.isPaused) "Paused" else "${uiState.prefs.emulationSpeed}x"}"
+                            val runState = when {
+                                uiState.isStopped -> "Stopped"
+                                uiState.isPaused -> "Paused"
+                                else -> "${uiState.prefs.emulationSpeed}x"
+                            }
+                            "${g.core} • $khz • $runState"
                         } ?: "Select a handheld from Library"
                         Text(
                             text = coreText,
@@ -192,7 +199,7 @@ fun PlayScreen(
                                 )
                             }
                         }
-                        if (uiState.clockSyncSupported) {
+                        if (uiState.clockSyncSupported && !uiState.isStopped) {
                             IconButton(onClick = { viewModel.syncClockNow() }) {
                                 Icon(
                                     imageVector = Icons.Rounded.Schedule,
@@ -201,12 +208,14 @@ fun PlayScreen(
                                 )
                             }
                         }
-                        IconButton(onClick = { viewModel.resetViewport() }) {
-                            Icon(
-                                imageVector = Icons.Rounded.CenterFocusWeak,
-                                contentDescription = "Reset zoom",
-                                tint = colorScheme.onSurfaceVariant
-                            )
+                        if (!uiState.isStopped) {
+                            IconButton(onClick = { viewModel.resetViewport() }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CenterFocusWeak,
+                                    contentDescription = "Reset zoom",
+                                    tint = colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -218,7 +227,8 @@ fun PlayScreen(
         if (profile != null &&
             (uiState.prefs.globalControls.showOverlayControls || uiState.isEditingOverlay) &&
             uiState.missingRomPrompt == null &&
-            !uiState.isLoadingGame
+            !uiState.isLoadingGame &&
+            !uiState.isStopped
         ) {
             CustomizableOverlayControls(
                 profile = profile,
@@ -257,6 +267,72 @@ fun PlayScreen(
                         text = "Powering up handheld…",
                         style = MaterialTheme.typography.titleMedium
                     )
+                }
+            }
+        }
+
+        // 4b. Handheld Stopped Card (shown when user taps Stop to kill the running ROM)
+        if (uiState.isStopped && !uiState.isLoadingGame && uiState.missingRomPrompt == null && uiState.errorMessage == null) {
+            Card(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = colorScheme.surfaceContainerHigh),
+                elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colorScheme.secondaryContainer,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PowerSettingsNew,
+                                contentDescription = null,
+                                tint = colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = uiState.activeGame?.displayName ?: "Handheld Stopped",
+                        style = MaterialTheme.typography.headlineSmall,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Emulation is stopped and the ROM process has been shut down. Your progress was saved.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    uiState.activeGame?.let { stoppedGame ->
+                        Button(
+                            onClick = { viewModel.loadGame(stoppedGame) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Power On")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    FilledTonalButton(
+                        onClick = { viewModel.navigateTo(AppDestination.LIBRARY) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Text("Choose Handheld in Library")
+                    }
                 }
             }
         }
@@ -382,8 +458,21 @@ fun PlayScreen(
             ) {
                 IconButton(onClick = { viewModel.togglePause() }) {
                     Icon(
-                        imageVector = if (uiState.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = if (uiState.isPaused) "Resume" else "Pause"
+                        imageVector = if (uiState.isPaused || uiState.isStopped) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = when {
+                            uiState.isStopped -> "Power On"
+                            uiState.isPaused -> "Resume"
+                            else -> "Pause"
+                        }
+                    )
+                }
+                IconButton(
+                    onClick = { viewModel.stopEmulation() },
+                    enabled = !uiState.isStopped && uiState.activeGame != null
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = "Stop ROM"
                     )
                 }
                 IconButton(onClick = { viewModel.resetEmulation() }) {

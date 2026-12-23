@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.LinkOff
@@ -28,7 +30,6 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,6 +72,18 @@ fun LibraryScreen(
     var selectedCategory by remember { mutableStateOf(GameCategory.ALL) }
     var onlyPlayable by remember { mutableStateOf(false) }
 
+    // Tamagotchi & Digimon are expanded by default; all other categories start collapsed!
+    val expandedGroups = remember {
+        mutableStateMapOf(
+            GameCategory.TAMAGOTCHI to true,
+            GameCategory.DIGIMON to true,
+            GameCategory.VIRTUAL_PETS to false,
+            GameCategory.BRICK_GAMES to false,
+            GameCategory.LCD_GAMES to false,
+            GameCategory.IMPORTED to false
+        )
+    }
+
     val filteredGames = remember(uiState.catalog, query, selectedCategory, onlyPlayable) {
         val q = query.trim().lowercase()
         uiState.catalog.filter { g ->
@@ -78,11 +92,28 @@ fun LibraryScreen(
             val queryOk = q.isEmpty() ||
                 g.displayName.lowercase().contains(q) ||
                 g.core.lowercase().contains(q) ||
-                g.fileName.lowercase().contains(q)
+                g.fileName.lowercase().contains(q) ||
+                g.releaseYear.lowercase().contains(q)
             catOk && playableOk && queryOk
         }
     }
 
+    val groupedCategories = remember(filteredGames) {
+        val orderedCats = listOf(
+            GameCategory.TAMAGOTCHI,
+            GameCategory.DIGIMON,
+            GameCategory.VIRTUAL_PETS,
+            GameCategory.BRICK_GAMES,
+            GameCategory.LCD_GAMES,
+            GameCategory.IMPORTED
+        )
+        orderedCats.mapNotNull { cat ->
+            val list = filteredGames.filter { it.category == cat }
+            if (list.isNotEmpty()) cat to list else null
+        }
+    }
+
+    val useGroupedSections = selectedCategory == GameCategory.ALL && query.isBlank()
     val playableCount = remember(uiState.catalog) { uiState.catalog.count { it.isPlayable } }
 
     LazyColumn(
@@ -208,7 +239,7 @@ fun LibraryScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
                 singleLine = true,
-                placeholder = { Text("Search handhelds, virtual pets, or MCU cores…") },
+                placeholder = { Text("Search Tamagotchi, Digimon, or MCU cores…") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
@@ -243,18 +274,98 @@ fun LibraryScreen(
             }
         }
 
-        // Game Cards
-        items(filteredGames, key = { it.id + "_" + it.fileName }) { game ->
-            val isActive = uiState.activeGame?.id == game.id
-            GameLibraryCard(
-                game = game,
-                isActive = isActive,
-                onPlay = { viewModel.loadGame(game) },
-                onAttachRom = { onPickRomForGame(game, false) }
-            )
+        if (useGroupedSections) {
+            groupedCategories.forEach { (category, gamesInGroup) ->
+                val isExpanded = expandedGroups[category] ?: false
+                val readyInGroup = gamesInGroup.count { it.isPlayable }
+                val subtitle = when (category) {
+                    GameCategory.TAMAGOTCHI -> "Ordered by release • $readyInGroup/${gamesInGroup.size} ready"
+                    GameCategory.DIGIMON -> "Ordered by release • $readyInGroup/${gamesInGroup.size} ready"
+                    else -> "$readyInGroup/${gamesInGroup.size} ready • Tap to ${if (isExpanded) "collapse" else "expand"}"
+                }
+
+                item(key = "hdr_${category.name}") {
+                    LibraryGroupHeader(
+                        title = category.displayName,
+                        subtitle = subtitle,
+                        expanded = isExpanded,
+                        highlighted = category == GameCategory.TAMAGOTCHI || category == GameCategory.DIGIMON,
+                        onClick = { expandedGroups[category] = !isExpanded }
+                    )
+                }
+
+                if (isExpanded) {
+                    items(gamesInGroup, key = { it.id + "_" + it.fileName }) { game ->
+                        val isActive = uiState.activeGame?.id == game.id && !uiState.isStopped
+                        GameLibraryCard(
+                            game = game,
+                            isActive = isActive,
+                            onPlay = { viewModel.loadGame(game) },
+                            onAttachRom = { onPickRomForGame(game, false) }
+                        )
+                    }
+                }
+            }
+        } else {
+            // Flat search or category-filtered view
+            items(filteredGames, key = { it.id + "_" + it.fileName }) { game ->
+                val isActive = uiState.activeGame?.id == game.id && !uiState.isStopped
+                GameLibraryCard(
+                    game = game,
+                    isActive = isActive,
+                    onPlay = { viewModel.loadGame(game) },
+                    onAttachRom = { onPickRomForGame(game, false) }
+                )
+            }
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun LibraryGroupHeader(
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    highlighted: Boolean,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.large,
+        color = if (highlighted) {
+            cs.secondaryContainer.copy(alpha = 0.55f)
+        } else {
+            cs.surfaceContainerHigh
+        },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (highlighted) cs.onSecondaryContainer else cs.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                tint = cs.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -312,6 +423,20 @@ private fun GameLibraryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (game.releaseYear.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = cs.secondaryContainer
+                        ) {
+                            Text(
+                                text = game.releaseYear,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = cs.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = cs.surfaceContainerHighest
@@ -349,12 +474,6 @@ private fun GameLibraryCard(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
-
-                    Text(
-                        text = "${game.buttons.size} btns",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.onSurfaceVariant
-                    )
                 }
 
                 if (game.credits.isNotBlank()) {

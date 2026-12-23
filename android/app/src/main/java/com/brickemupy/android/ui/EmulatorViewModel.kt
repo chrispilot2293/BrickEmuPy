@@ -40,6 +40,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 
@@ -62,6 +64,7 @@ data class EmulatorUiState(
     val activeScene: BrickSvgScene? = null,
     val isLoadingGame: Boolean = true,
     val isPaused: Boolean = false,
+    val isStopped: Boolean = false,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
     val missingRomPrompt: MissingRomUiPrompt? = null,
@@ -89,6 +92,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     private val bridge = EmulatorBridge(appContext)
     private val audioEngine = AudioEngine()
     private val wearSyncManager = WearSyncManager(appContext)
+    private val sessionMutex = Mutex()
 
     private val _uiState = MutableStateFlow(EmulatorUiState())
     val uiState: StateFlow<EmulatorUiState> = _uiState.asStateFlow()
@@ -122,16 +126,17 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        // Listen for state updates synced back from paired Wear OS watches
+        // Listen for Watch Mirror Mode device switches: automatically kill running ROM & switch on phone!
         viewModelScope.launch {
-            PhoneWearSyncBus.stateUpdatedFromWatch.collect { gameId ->
-                val cur = _uiState.value.activeGame
-                if (cur != null && cur.id == gameId) {
-                    val state = withContext(Dispatchers.IO) { repository.loadStateBytes(gameId) }
-                    if (state != null) {
-                        bridge.importStateBytes(state)
-                        _uiState.update { it.copy(statusMessage = "Updated live state from Wear OS watch") }
+            PhoneWearSyncBus.switchGameRequested.collect { (gameId, _) ->
+                val cat = _uiState.value.catalog.ifEmpty {
+                    repository.loadCatalog(_uiState.value.prefs).also { loaded ->
+                        _uiState.update { it.copy(catalog = loaded) }
                     }
+                }
+                val target = cat.firstOrNull { it.id == gameId && it.isPlayable }
+                if (target != null && (_uiState.value.activeGame?.id != target.id || _uiState.value.isStopped)) {
+                    loadGame(target)
                 }
             }
         }
@@ -143,6 +148,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 if (cur.isPlayable) {
                     val state = withContext(Dispatchers.IO) { bridge.exportStateBytes() }
                     wearSyncManager.syncGameToWatches(cur, _uiState.value.prefs, repository, state, targetNodeId = nodeId)
+                    wearSyncManager.pushPlayableCatalog(
+                        _uiState.value.catalog.filter { it.isPlayable },
+                        targetNodeId = nodeId
+                    )
                 }
             }
         }
@@ -191,7 +200,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        // When a watch starts Live Mirroring while the phone app is open, push active handheld SVG + live VRAM
+        // When a watch starts Live Mirroring while the phone app is open, push active handheld SVG + catalog + live VRAM
         viewModelScope.launch {
             PhoneWearSyncBus.mirrorStarted.collect { nodeId ->
                 audioEngine.reset()
@@ -199,7 +208,11 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 if (cur.isPlayable) {
                     val state = withContext(Dispatchers.IO) { bridge.exportStateBytes() }
                     wearSyncManager.syncGameToWatches(cur, _uiState.value.prefs, repository, state, targetNodeId = nodeId)
-                    latestVramBytes?.let { PhoneWearMirrorHub.broadcastVram(appContext, it, force = true) }
+                    wearSyncManager.pushPlayableCatalog(
+                        _uiState.value.catalog.filter { it.isPlayable },
+                        targetNodeId = nodeId
+                    )
+                    latestVramBytes?.let { PhoneWearMirrorHub.broadcastVram(appContext, it, force = true, gameId = cur.id) }
                 }
             }
         }
@@ -232,7 +245,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun openGameById(gameId: String) {
         val match = _uiState.value.catalog.firstOrNull { it.id == gameId }
         if (match != null) {
-            if (_uiState.value.activeGame?.id != match.id) {
+            if (_uiState.value.activeGame?.id != match.id || _uiState.value.isStopped) {
                 loadGame(match)
             } else {
                 navigateTo(AppDestination.PLAY)
@@ -273,89 +286,146 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     fun loadGame(entry: BrickGameEntry) {
         viewModelScope.launch {
-            val prevGame = _uiState.value.activeGame
-            _uiState.update {
-                it.copy(
-                    destination = AppDestination.PLAY,
-                    isLoadingGame = true,
-                    isPaused = false,
-                    errorMessage = null,
-                    missingRomPrompt = null,
-                    pressedButtonIds = emptySet(),
-                    isEditingOverlay = false
-                )
-            }
-
-            withContext(Dispatchers.IO) {
-                if (prevGame != null) {
-                    bridge.exportStateBytes()?.let { repository.saveStateBytes(prevGame.id, it) }
-                    latestVramBytes?.let { repository.saveVramSnapshot(prevGame.id, it) }
-                }
-                bridge.stopSession()
-                audioEngine.reset()
-            }
-
-            val prefs = _uiState.value.prefs
-            try {
-                val prepared = repository.prepareSession(entry, prefs)
+            sessionMutex.withLock {
+                val prevGame = _uiState.value.activeGame
                 val oldScene = _uiState.value.activeScene
-                val savedState = withContext(Dispatchers.IO) { repository.loadStateBytes(entry.id) }
-
+                val wasStopped = _uiState.value.isStopped
                 _uiState.update {
                     it.copy(
-                        activeGame = entry,
-                        activeScene = prepared.svgScene,
-                        isLoadingGame = false,
+                        destination = AppDestination.PLAY,
+                        isLoadingGame = true,
                         isPaused = false,
+                        isStopped = false,
                         errorMessage = null,
-                        missingRomPrompt = null
+                        missingRomPrompt = null,
+                        pressedButtonIds = emptySet(),
+                        isEditingOverlay = false
                     )
                 }
-                settingsStore.setLastGameId(entry.id)
 
-                // Start Python CPU emulation core in background thread
-                val clockSupported = withContext(Dispatchers.IO) {
-                    val supported = bridge.startSession(
-                        configJson = prepared.resolvedConfigJson,
-                        callbacks = createEmulatorCallbacks(entry.id),
-                        autoSyncClock = prefs.autoSyncClock,
-                        initialStateBytes = savedState
-                    )
-                    bridge.setSpeed(prefs.emulationSpeed)
-                    supported
+                // Automatically save & completely kill the currently running ROM before launching the new one!
+                withContext(Dispatchers.IO) {
+                    PhoneWearMirrorService.stopMirror(appContext)
+                    if (prevGame != null && !wasStopped) {
+                        bridge.exportStateBytes()?.let { repository.saveStateBytes(prevGame.id, it) }
+                        latestVramBytes?.let { repository.saveVramSnapshot(prevGame.id, it) }
+                    }
+                    bridge.stopSession()
+                    audioEngine.reset()
+                    PhoneWearMirrorHub.broadcastAudioReset(appContext)
+                    PhoneWearMirrorHub.clearLastKnownVram()
+                    latestVramBytes = null
                 }
-                _uiState.update { it.copy(clockSyncSupported = clockSupported) }
 
-                // If a Wear OS watch is actively mirroring, push the newly selected handheld's SVG/manifest live!
-                if (PhoneWearMirrorHub.hasMirrorWatches()) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        for (nodeId in PhoneWearMirrorHub.activeMirrorNodes()) {
-                            wearSyncManager.syncGameToWatches(entry, prefs, repository, savedState, targetNodeId = nodeId)
+                val prefs = _uiState.value.prefs
+                try {
+                    val prepared = repository.prepareSession(entry, prefs)
+                    val savedState = withContext(Dispatchers.IO) { repository.loadStateBytes(entry.id) }
+
+                    _uiState.update {
+                        it.copy(
+                            activeGame = entry,
+                            activeScene = prepared.svgScene,
+                            isLoadingGame = false,
+                            isPaused = false,
+                            isStopped = false,
+                            errorMessage = null,
+                            missingRomPrompt = null
+                        )
+                    }
+                    settingsStore.setLastGameId(entry.id)
+
+                    // Start Python CPU emulation core in background thread
+                    val clockSupported = withContext(Dispatchers.IO) {
+                        val supported = bridge.startSession(
+                            configJson = prepared.resolvedConfigJson,
+                            callbacks = createEmulatorCallbacks(entry.id),
+                            autoSyncClock = prefs.autoSyncClock,
+                            initialStateBytes = savedState
+                        )
+                        bridge.setSpeed(prefs.emulationSpeed)
+                        supported
+                    }
+                    _uiState.update { it.copy(clockSyncSupported = clockSupported) }
+
+                    // If a Wear OS watch is actively mirroring or Watch Face is subscribed, push the newly selected handheld live!
+                    if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
+                        val targets = (PhoneWearMirrorHub.activeMirrorNodes() + PhoneWearMirrorHub.activeWatchFaceNodes()).distinct()
+                        val playable = _uiState.value.catalog.filter { it.isPlayable }
+                        viewModelScope.launch(Dispatchers.IO) {
+                            for (nodeId in targets) {
+                                wearSyncManager.syncGameToWatches(entry, prefs, repository, savedState, targetNodeId = nodeId)
+                                wearSyncManager.pushPlayableCatalog(playable, targetNodeId = nodeId)
+                            }
                         }
                     }
-                }
 
-                // Safely recycle old scene bitmaps after new scene is active
-                if (oldScene != null && oldScene !== prepared.svgScene) {
-                    oldScene.recycle()
+                    // Safely recycle old scene bitmaps after new scene is active
+                    if (oldScene != null && oldScene !== prepared.svgScene) {
+                        oldScene.recycle()
+                    }
+                } catch (missing: MissingRomException) {
+                    _uiState.update {
+                        it.copy(
+                            activeGame = entry,
+                            activeScene = null,
+                            isLoadingGame = false,
+                            isStopped = false,
+                            missingRomPrompt = MissingRomUiPrompt(entry, missing.missingFileName),
+                            errorMessage = null
+                        )
+                    }
+                    oldScene?.recycle()
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(
+                            activeGame = entry,
+                            activeScene = null,
+                            isLoadingGame = false,
+                            isStopped = true,
+                            errorMessage = e.message ?: "Failed to start ${entry.displayName}"
+                        )
+                    }
+                    oldScene?.recycle()
                 }
-            } catch (missing: MissingRomException) {
+            }
+        }
+    }
+
+    /**
+     * Saves progress cleanly and completely kills the currently running ROM (CPU thread, audio,
+     * background mirror, and live widget runner).
+     */
+    fun stopEmulation() {
+        viewModelScope.launch {
+            sessionMutex.withLock {
+                val active = _uiState.value.activeGame
+                val oldScene = _uiState.value.activeScene
+                withContext(Dispatchers.IO) {
+                    if (active != null) {
+                        bridge.exportStateBytes()?.let { repository.saveStateBytes(active.id, it) }
+                        latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
+                    }
+                    bridge.stopSession()
+                    audioEngine.reset()
+                    PhoneWearMirrorService.stopMirror(appContext)
+                    PhoneWearMirrorHub.broadcastAudioReset(appContext)
+                    PhoneWearMirrorHub.clearLastKnownVram()
+                    BrickWidgetLiveService.stopService(appContext)
+                    latestVramBytes = null
+                }
                 _uiState.update {
                     it.copy(
-                        activeGame = entry,
+                        activeScene = null,
+                        isPaused = false,
+                        isStopped = true,
                         isLoadingGame = false,
-                        missingRomPrompt = MissingRomUiPrompt(entry, missing.missingFileName),
-                        errorMessage = null
+                        pressedButtonIds = emptySet(),
+                        isEditingOverlay = false,
+                        statusMessage = active?.let { g -> "Stopped ${g.displayName}" } ?: "Handheld stopped"
                     )
                 }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        activeGame = entry,
-                        isLoadingGame = false,
-                        errorMessage = e.message ?: "Failed to start ${entry.displayName}"
-                    )
-                }
+                oldScene?.recycle()
             }
         }
     }
@@ -368,8 +438,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         override fun onVram(vram: ByteArray) {
             latestVramBytes = vram
             handheldViewRef?.get()?.updateVram(vram)
-            if (PhoneWearMirrorHub.hasMirrorWatches()) {
+            if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
                 PhoneWearMirrorHub.broadcastVram(appContext, vram, gameId = gameId)
+            } else {
+                PhoneWearMirrorHub.updateLastKnownVram(gameId, vram)
             }
             val now = System.currentTimeMillis()
             if (now - lastVramPersistMs > 3000L) {
@@ -408,15 +480,28 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     // --- Emulation Transport Controls ---
     fun togglePause() {
-        val nextPaused = !_uiState.value.isPaused
-        _uiState.update { it.copy(isPaused = nextPaused) }
+        val state = _uiState.value
+        if (state.isStopped) {
+            state.activeGame?.let { loadGame(it) }
+            return
+        }
+        val nextPaused = !state.isPaused
+        _uiState.update { it.copy(isPaused = nextPaused, pressedButtonIds = emptySet()) }
         if (nextPaused) {
             bridge.pause()
             audioEngine.reset()
-            persistActiveSnapshotAndRefreshWidgets()
+            PhoneWearMirrorHub.broadcastAudioReset(appContext)
+            // Persist snapshot quietly without spawning background live widgets while paused
+            val active = state.activeGame
+            if (active != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    bridge.exportStateBytes()?.let { repository.saveStateBytes(active.id, it) }
+                    latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
+                }
+            }
         } else {
             bridge.resume()
-            if (_uiState.value.prefs.autoSyncClock && _uiState.value.clockSyncSupported) {
+            if (state.prefs.autoSyncClock && state.clockSyncSupported) {
                 bridge.syncClockToAndroidNow(force = false)
             }
         }
@@ -424,40 +509,31 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     fun onActivityPaused() {
         PhoneWearMirrorHub.setMainAppForeground(false)
-        if (!_uiState.value.isPaused && _uiState.value.activeGame != null) {
+        val state = _uiState.value
+        val active = state.activeGame
+        val haltedByUser = state.isPaused || state.isStopped
+
+        if (!haltedByUser && active != null) {
             bridge.pause()
             audioEngine.reset()
         }
-        val active = _uiState.value.activeGame
-        val prefs = _uiState.value.prefs
 
-        // Promote background foreground service synchronously while MainActivity is still foreground
-        val hasNetworkWatch = PhoneWearMirrorHub.hasMirrorWatches()
+        // Only promote background services when the user did NOT explicitly Pause or Stop the ROM!
+        val hasMirrorWatch = !haltedByUser && PhoneWearMirrorHub.hasMirrorWatches()
         val mirrorNode = PhoneWearMirrorHub.activeMirrorNodes().firstOrNull()
-        if (hasNetworkWatch) {
+        if (hasMirrorWatch) {
             BrickWidgetLiveService.setWearMirrorActive(appContext, true)
             PhoneWearMirrorService.startForWatch(appContext, mirrorNode ?: "network")
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            var stateBytes: ByteArray? = null
-            if (active != null) {
-                stateBytes = bridge.exportStateBytes()
-                if (stateBytes != null) {
-                    repository.saveStateBytes(active.id, stateBytes)
-                }
+            if (active != null && !state.isStopped) {
+                bridge.exportStateBytes()?.let { repository.saveStateBytes(active.id, it) }
                 latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
             }
 
-            if (!hasNetworkWatch && BrickWidgetLiveService.hasAnyWidgets(appContext)) {
+            if (!haltedByUser && !hasMirrorWatch && BrickWidgetLiveService.hasAnyWidgets(appContext)) {
                 BrickWidgetLiveService.resumeAfterMainApp(appContext)
-            }
-
-            if (prefs.autoSyncWearOs && active != null && active.isPlayable) {
-                val watches = wearSyncManager.queryPairedWatches()
-                if (watches.any { it.isCompanionInstalled }) {
-                    wearSyncManager.syncGameToWatches(active, prefs, repository, stateBytes)
-                }
             }
         }
     }
@@ -471,10 +547,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 repository.saveStateBytes(active.id, stateBytes)
             }
             latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
-            if (!PhoneWearMirrorHub.hasMirrorWatches()) {
+            if (!PhoneWearMirrorHub.hasMirrorWatches() && !_uiState.value.isPaused && !_uiState.value.isStopped) {
                 BrickWidgetProvider.refreshAllWidgets(appContext)
             }
-            if (autoSyncWatch && active.isPlayable) {
+            if (autoSyncWatch && active.isPlayable && PhoneWearMirrorHub.hasMirrorWatches()) {
                 val watches = wearSyncManager.queryPairedWatches()
                 if (watches.any { it.isCompanionInstalled }) {
                     wearSyncManager.syncGameToWatches(active, prefs, repository, stateBytes)
@@ -486,9 +562,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun onActivityResumed() {
         PhoneWearMirrorHub.setMainAppForeground(true)
         PhoneWearMirrorService.stopMirror(appContext)
-        if (!_uiState.value.isPaused && _uiState.value.activeGame != null && _uiState.value.missingRomPrompt == null) {
+        val state = _uiState.value
+        if (!state.isPaused && !state.isStopped && state.activeGame != null && state.missingRomPrompt == null) {
             bridge.resume()
-            if (_uiState.value.prefs.autoSyncClock && _uiState.value.clockSyncSupported) {
+            if (state.prefs.autoSyncClock && state.clockSyncSupported) {
                 bridge.syncClockToAndroidNow(force = false)
             }
         }
@@ -542,6 +619,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 repo = repository,
                 liveStateBytes = stateBytes
             )
+            wearSyncManager.pushPlayableCatalog(_uiState.value.catalog.filter { it.isPlayable })
             val watches = wearSyncManager.queryPairedWatches()
             _uiState.update {
                 it.copy(
@@ -583,6 +661,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun resetEmulation() {
+        if (_uiState.value.isStopped) {
+            _uiState.value.activeGame?.let { loadGame(it) }
+            return
+        }
         bridge.reset()
         audioEngine.reset()
         _uiState.update { it.copy(isPaused = false, statusMessage = "Handheld reset") }
@@ -616,6 +698,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     // --- Button Input + Haptics ---
     fun pressButton(buttonId: String) {
+        if (_uiState.value.isPaused || _uiState.value.isStopped) return
         if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
             PhoneWearMirrorHub.setAudioRoutedToWatch(false)
             PhoneWearMirrorHub.broadcastAudioReset(appContext)
@@ -627,12 +710,14 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun releaseButton(buttonId: String) {
+        if (_uiState.value.isPaused || _uiState.value.isStopped) return
         bridge.releaseButton(buttonId)
         handheldViewRef?.get()?.setExternalButtonHighlight(buttonId, false)
         _uiState.update { it.copy(pressedButtonIds = it.pressedButtonIds - buttonId) }
     }
 
     private fun pressButtonFromWatch(buttonId: String) {
+        if (_uiState.value.isPaused || _uiState.value.isStopped) return
         val wasRouted = PhoneWearMirrorHub.shouldRouteAudioToWatch()
         PhoneWearMirrorHub.setAudioRoutedToWatch(true)
         if (!wasRouted) {
@@ -644,6 +729,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun releaseButtonFromWatch(buttonId: String) {
+        if (_uiState.value.isPaused || _uiState.value.isStopped) return
         bridge.releaseButton(buttonId)
         handheldViewRef?.get()?.setExternalButtonHighlight(buttonId, false)
         _uiState.update { it.copy(pressedButtonIds = it.pressedButtonIds - buttonId) }

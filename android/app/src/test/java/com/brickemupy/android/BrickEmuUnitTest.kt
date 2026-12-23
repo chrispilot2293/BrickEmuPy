@@ -17,7 +17,10 @@ class BrickEmuUnitTest {
     fun gameNameFormatter_formatsAndCategorizesAccurately() {
         assertEquals("E23 Plus Mark II 96-in-1", GameNameFormatter.formatTitle("E23PlusMarkII96in1.brick"))
         assertEquals(GameCategory.BRICK_GAMES, GameNameFormatter.categorize("Keychain55in1.brick", false))
-        assertEquals(GameCategory.VIRTUAL_PETS, GameNameFormatter.categorize("Tamagotchi_v3_eu.brick", false))
+        assertEquals(GameCategory.BRICK_GAMES, GameNameFormatter.categorize("MameTamagotch.brick", false))
+        assertEquals(GameCategory.TAMAGOTCHI, GameNameFormatter.categorize("Tamagotchi_v3_eu.brick", false))
+        assertEquals(GameCategory.DIGIMON, GameNameFormatter.categorize("DigimonV1JA.brick", false))
+        assertEquals(GameCategory.VIRTUAL_PETS, GameNameFormatter.categorize("PocketPikachu.brick", false))
         assertEquals(GameCategory.LCD_GAMES, GameNameFormatter.categorize("Pengo.brick", false))
         assertEquals(GameCategory.IMPORTED, GameNameFormatter.categorize("Custom.brick", true))
     }
@@ -250,5 +253,56 @@ class BrickEmuUnitTest {
         // Clean up
         hub.removeMirrorWatch("cloud-node-1")
         assertTrue(!hub.hasMirrorWatches())
+    }
+
+    @Test
+    fun gameNameFormatter_ordersTamagotchiChronologicallyThenDigimon() {
+        val tamaOrdered = listOf(
+            "TamagotchiP1J.brick",
+            "TamagotchiP1.brick",
+            "TamagotchiP2.brick",
+            "TamagotchiMothra.brick",
+            "TamagotchiAngel.brick",
+            "TamagotchiGenjintch.brick",
+            "TamagotchiMorino.brick",
+            "TamagotchiUmino.brick",
+            "TamagotchiYasashii.brick",
+            "Tamagotchi_v3_us.brick",
+            "Tamagotchi_v3_eu.brick",
+            "TamagotchiUratama_v16.0.brick",
+            "TamagotchiMini2017.brick"
+        )
+        val orders = tamaOrdered.map { GameNameFormatter.releaseInfo(it).first }
+        assertEquals(orders.sorted(), orders)
+        assertEquals(orders.size, orders.distinct().size)
+
+        val digiOrdered = listOf(
+            "DigimonV1JA.brick",
+            "DigimonV1JB.brick",
+            "DigimonV1ES.brick",
+            "DigimonV2J.brick",
+            "DigimonV3J.brick",
+            "DigimonV4J.brick",
+            "DPowerDigiviceEU101.brick",
+            "DTectorDigiviceUSv2.brick"
+        )
+        val digiOrders = digiOrdered.map { GameNameFormatter.releaseInfo(it).first }
+        assertEquals(digiOrders.sorted(), digiOrders)
+        assertTrue(GameNameFormatter.categoryPriority(GameCategory.TAMAGOTCHI) < GameNameFormatter.categoryPriority(GameCategory.DIGIMON))
+        assertTrue(GameNameFormatter.categoryPriority(GameCategory.DIGIMON) < GameNameFormatter.categoryPriority(GameCategory.VIRTUAL_PETS))
+    }
+
+    @Test
+    fun mirrorHub_tracksWatchFaceSubscribersIndependently() {
+        val hub = com.brickemupy.android.wearsync.PhoneWearMirrorHub
+        hub.setWatchFaceSubscribed("wf-node-1", false)
+        assertTrue(!hub.hasWatchFaceSubscribers())
+
+        hub.setWatchFaceSubscribed("wf-node-1", true)
+        assertTrue(hub.hasWatchFaceSubscribers())
+        assertTrue(hub.hasAnyWearConsumers())
+
+        hub.setWatchFaceSubscribed("wf-node-1", false)
+        assertTrue(!hub.hasWatchFaceSubscribers())
     }
 }

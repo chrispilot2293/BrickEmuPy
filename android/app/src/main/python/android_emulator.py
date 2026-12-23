@@ -98,21 +98,29 @@ class AndroidEmulatorSession:
         self._thread.start()
 
     def stop(self):
-        if not self._running:
+        if not self._running and self._thread is None:
             return
         self._running = False
+        self._paused = False
         self._cmd_queue.put((CMD_QUIT,))
         self._wake_event.set()
         t = self._thread
         if t is not None and t is not threading.current_thread() and t.is_alive():
-            t.join(timeout=1.5)
+            t.join(timeout=2.0)
         self._thread = None
-        self._flush_eeprom()
+        with self._state_lock:
+            self._flush_eeprom()
+            self._cpu = None
+            self._peripherals = []
+            self._interconnect = None
 
     def pause(self):
+        self._paused = True
         self._cmd_queue.put((CMD_PAUSE,))
+        self._wake_event.set()
 
     def resume(self):
+        self._paused = False
         self._cmd_queue.put((CMD_RESUME,))
         self._wake_event.set()
 
@@ -263,9 +271,11 @@ class AndroidEmulatorSession:
                 self._cycle_time_ns = self._base_cycle_time_ns * cmd[1]
                 self._reset_timing()
             elif op == CMD_BTN_PRESS:
-                self._interconnect.emit_input(cmd[1], True)
+                if not self._paused:
+                    self._interconnect.emit_input(cmd[1], True)
             elif op == CMD_BTN_RELEASE:
-                self._interconnect.emit_input(cmd[1], False)
+                if not self._paused:
+                    self._interconnect.emit_input(cmd[1], False)
             elif op == CMD_SET_AUTO_SYNC_CLOCK:
                 self._clock_sync.enabled = cmd[1]
                 if cmd[1]:
@@ -330,7 +340,7 @@ class AndroidEmulatorSession:
                     step_count = 0
                     with self._state_lock:
                         if (not has_clock_devices) and (cpu_clock_batch is not None):
-                            while last_tick < target_tick:
+                            while last_tick < target_tick and self._running and not self._paused:
                                 needed_cycles = (target_tick - last_tick) / cycle_time
                                 chunk_cycles = needed_cycles if needed_cycles < 4096.0 else 4096.0
                                 cycles = cpu_clock_batch(chunk_cycles)
@@ -340,7 +350,7 @@ class AndroidEmulatorSession:
                                 if ns >= next_display:
                                     break
                         elif has_clock_devices:
-                            while last_tick < target_tick:
+                            while last_tick < target_tick and self._running and not self._paused:
                                 cycles = cpu_clock()
                                 last_tick += cycles * cycle_time
                                 self._last_tick = last_tick
@@ -351,7 +361,7 @@ class AndroidEmulatorSession:
                                     if ns >= next_display:
                                         break
                         else:
-                            while last_tick < target_tick:
+                            while last_tick < target_tick and self._running and not self._paused:
                                 cycles = cpu_clock()
                                 last_tick += cycles * cycle_time
                                 self._last_tick = last_tick
@@ -361,6 +371,9 @@ class AndroidEmulatorSession:
                                     if ns >= next_display:
                                         break
                     ns = perf_ns()
+
+                if not self._running or self._paused:
+                    continue
 
                 self._flush_audio()
 
@@ -386,8 +399,12 @@ class AndroidEmulatorSession:
             self._callbacks.onError(f"Emulation error: {exc}")
         finally:
             self._running = False
-            self._flush_audio()
-            self._flush_eeprom()
+            self._reset_audio()
+            with self._state_lock:
+                self._flush_eeprom()
+                self._cpu = None
+                self._peripherals = []
+                self._interconnect = None
 
 
 def _is_plain_state_value(val, depth=0):

@@ -29,18 +29,23 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
 /**
  * Lightweight Phone Foreground Service that runs the active handheld natively on the phone's fast
  * CPU when the user opens BrickEmuPy on their Wear OS watch while the phone app is closed/in-pocket,
  * streaming 256-byte live VRAM frames at ~18 FPS, live Watch Speaker audio, and accepting instant
- * remote button presses & simultaneous button combos.
+ * remote button presses, device switches, and simultaneous button combos.
  */
 class PhoneWearMirrorService : Service() {
 
     companion object {
         const val ACTION_START_MIRROR = "com.brickemupy.android.wearsync.START_MIRROR"
+        const val ACTION_SWITCH_GAME = "com.brickemupy.android.wearsync.SWITCH_GAME"
         const val ACTION_STOP_MIRROR = "com.brickemupy.android.wearsync.STOP_MIRROR"
         const val EXTRA_NODE_ID = "extra_node_id"
+        const val EXTRA_GAME_ID = "extra_game_id"
 
         private const val CHANNEL_ID = "brickemupy_wear_mirror"
         private const val NOTIFICATION_ID = 4202
@@ -48,6 +53,17 @@ class PhoneWearMirrorService : Service() {
         fun startForWatch(context: Context, nodeId: String) {
             val intent = Intent(context.applicationContext, PhoneWearMirrorService::class.java).apply {
                 action = ACTION_START_MIRROR
+                putExtra(EXTRA_NODE_ID, nodeId)
+            }
+            runCatching {
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+            }
+        }
+
+        fun switchGameForWatch(context: Context, gameId: String, nodeId: String) {
+            val intent = Intent(context.applicationContext, PhoneWearMirrorService::class.java).apply {
+                action = ACTION_SWITCH_GAME
+                putExtra(EXTRA_GAME_ID, gameId)
                 putExtra(EXTRA_NODE_ID, nodeId)
             }
             runCatching {
@@ -64,6 +80,7 @@ class PhoneWearMirrorService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mirrorMutex = Mutex()
     private lateinit var bridge: EmulatorBridge
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile
@@ -139,8 +156,11 @@ class PhoneWearMirrorService : Service() {
                 persistAndStop()
                 return START_NOT_STICKY
             }
-            ACTION_START_MIRROR -> {
+            ACTION_START_MIRROR, ACTION_SWITCH_GAME -> {
                 val nodeId = intent.getStringExtra(EXTRA_NODE_ID)
+                val requestedGameId = if (intent.action == ACTION_SWITCH_GAME) {
+                    intent.getStringExtra(EXTRA_GAME_ID)
+                } else null
                 if (!nodeId.isNullOrBlank()) {
                     PhoneWearMirrorHub.addMirrorWatch(nodeId)
                 }
@@ -151,69 +171,85 @@ class PhoneWearMirrorService : Service() {
                 }
                 BrickWidgetLiveService.setWearMirrorActive(applicationContext, true)
                 scope.launch {
-                    ensureRunningAndSyncBundle(nodeId)
+                    ensureRunningAndSyncBundle(nodeId, requestedGameId)
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun ensureRunningAndSyncBundle(targetNodeId: String?) {
-        val prefs = runCatching { SettingsStore(applicationContext).stateFlow.first() }.getOrNull() ?: return
-        val repo = GameRepository(applicationContext)
-        val catalog = repo.loadCatalog(prefs)
-        val entry = catalog.firstOrNull { it.id == prefs.lastGameId && it.isPlayable }
-            ?: catalog.firstOrNull { it.isPlayable }
-            ?: return
+    private suspend fun ensureRunningAndSyncBundle(targetNodeId: String?, requestedGameId: String? = null) =
+        mirrorMutex.withLock {
+            val settingsStore = SettingsStore(applicationContext)
+            if (!requestedGameId.isNullOrBlank()) {
+                runCatching { settingsStore.setLastGameId(requestedGameId) }
+            }
+            val prefs = runCatching { settingsStore.stateFlow.first() }.getOrNull() ?: return@withLock
+            val repo = GameRepository(applicationContext)
+            val catalog = repo.loadCatalog(prefs)
+            val targetId = requestedGameId ?: prefs.lastGameId
+            val entry = catalog.firstOrNull { it.id == targetId && it.isPlayable }
+                ?: catalog.firstOrNull { it.id == prefs.lastGameId && it.isPlayable }
+                ?: catalog.firstOrNull { it.isPlayable }
+                ?: return@withLock
 
-        val alreadyRunning = activeGameId == entry.id
-        if (!alreadyRunning) {
-            persistCurrentState()
-            val prepared = runCatching { repo.prepareSession(entry, prefs) }.getOrNull() ?: return
-            prepared.svgScene.recycle() // Service only needs CPU + VRAM + audio bytes!
-            activeGameId = entry.id
-            activeGameTitle = entry.displayName
-            updateNotification()
+            val alreadyRunning = activeGameId == entry.id
+            if (!alreadyRunning) {
+                // Save and completely kill any previously running ROM before starting the new one!
+                persistCurrentState()
+                PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
+                PhoneWearMirrorHub.clearLastKnownVram()
+                runCatching { bridge.stopSession() }
+                activeGameId = null
+                latestVram = null
 
-            val savedState = repo.loadStateBytes(entry.id)
-            bridge.startSession(
-                configJson = prepared.resolvedConfigJson,
-                callbacks = object : EmulatorCallbacks {
-                    override fun onReady() {}
-                    override fun onVram(vram: ByteArray) {
-                        latestVram = vram
-                        PhoneWearMirrorHub.broadcastVram(applicationContext, vram, gameId = entry.id)
-                    }
-                    override fun onAudioBatch(packedEvents: ByteArray) {
-                        // Stream audio exclusively to the watch speaker — keep pocket phone silent!
-                        PhoneWearMirrorHub.broadcastAudio(applicationContext, packedEvents)
-                    }
-                    override fun onAudioReset() {
-                        PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
-                    }
-                    override fun onSvgElement(elementId: String, visible: Boolean) {}
-                    override fun onClockSyncResult(success: Boolean, message: String) {}
-                    override fun onError(message: String) {}
-                },
-                autoSyncClock = prefs.autoSyncClock,
-                initialStateBytes = savedState,
-                targetFps = 20
-            )
+                val prepared = runCatching { repo.prepareSession(entry, prefs) }.getOrNull() ?: return@withLock
+                prepared.svgScene.recycle() // Service only needs CPU + VRAM + audio bytes!
+                activeGameId = entry.id
+                activeGameTitle = entry.displayName
+                updateNotification()
+
+                val savedState = repo.loadStateBytes(entry.id)
+                bridge.startSession(
+                    configJson = prepared.resolvedConfigJson,
+                    callbacks = object : EmulatorCallbacks {
+                        override fun onReady() {}
+                        override fun onVram(vram: ByteArray) {
+                            latestVram = vram
+                            PhoneWearMirrorHub.broadcastVram(applicationContext, vram, gameId = entry.id)
+                        }
+                        override fun onAudioBatch(packedEvents: ByteArray) {
+                            // Stream audio exclusively to the watch speaker — keep pocket phone silent!
+                            PhoneWearMirrorHub.broadcastAudio(applicationContext, packedEvents)
+                        }
+                        override fun onAudioReset() {
+                            PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
+                        }
+                        override fun onSvgElement(elementId: String, visible: Boolean) {}
+                        override fun onClockSyncResult(success: Boolean, message: String) {}
+                        override fun onError(message: String) {}
+                    },
+                    autoSyncClock = prefs.autoSyncClock,
+                    initialStateBytes = savedState,
+                    targetFps = 20
+                )
+            }
+
+            // Push matching SVG/manifest bundle + full playable phone catalog, then send fresh VRAM
+            runCatching {
+                val syncMgr = WearSyncManager(applicationContext)
+                val state = bridge.exportStateBytes()
+                syncMgr.syncGameToWatches(
+                    entry = entry,
+                    prefs = prefs,
+                    repo = repo,
+                    liveStateBytes = state,
+                    targetNodeId = targetNodeId
+                )
+                syncMgr.pushPlayableCatalog(catalog.filter { it.isPlayable }, targetNodeId = targetNodeId)
+            }
+            latestVram?.let { PhoneWearMirrorHub.broadcastVram(applicationContext, it, force = true, gameId = activeGameId) }
         }
-
-        // Ensure the watch has the matching SVG/manifest bundle cached locally, then send a fresh VRAM frame
-        runCatching {
-            val state = bridge.exportStateBytes()
-            WearSyncManager(applicationContext).syncGameToWatches(
-                entry = entry,
-                prefs = prefs,
-                repo = repo,
-                liveStateBytes = state,
-                targetNodeId = targetNodeId
-            )
-        }
-        latestVram?.let { PhoneWearMirrorHub.broadcastVram(applicationContext, it, force = true, gameId = activeGameId) }
-    }
 
     private fun persistCurrentState() {
         val id = activeGameId ?: return

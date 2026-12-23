@@ -554,6 +554,11 @@ class BrickWidgetLiveService : Service() {
                         runtime.lastVram = vram
                         return
                     }
+                    if (PhoneWearMirrorHub.hasWatchFaceSubscribers()) {
+                        PhoneWearMirrorHub.broadcastVram(applicationContext, vram, gameId = runtime.gameId)
+                    } else {
+                        PhoneWearMirrorHub.updateLastKnownVram(runtime.gameId, vram)
+                    }
                     pushFrameIfChanged(runtime, vram)
                 }
                 override fun onAudioBatch(packedEvents: ByteArray) {

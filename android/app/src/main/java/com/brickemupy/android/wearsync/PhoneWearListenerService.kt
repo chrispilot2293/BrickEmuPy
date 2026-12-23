@@ -42,14 +42,10 @@ class PhoneWearListenerService : WearableListenerService() {
     private val json = Json { ignoreUnknownKeys = true }
 
     override fun onChannelOpened(channel: ChannelClient.Channel) {
-        if (channel.path != WearSyncManager.PATH_STATE_BACK) return
-        val client = Wearable.getChannelClient(this)
-        scope.launch {
-            runCatching {
-                val zipBytes = client.getInputStream(channel).await().use { it.readBytes() }
-                client.close(channel).await()
-                applyStateBackZip(zipBytes)
-            }
+        if (channel.path == WearSyncManager.PATH_STATE_BACK) {
+            // Standalone watch state syncing is intentionally disabled: only Live Phone Mirror syncs in real time.
+            val client = Wearable.getChannelClient(this)
+            scope.launch { runCatching { client.close(channel).await() } }
         }
     }
 
@@ -73,8 +69,37 @@ class PhoneWearListenerService : WearableListenerService() {
                 }
             }
 
+            WearSyncManager.PATH_MIRROR_SWITCH_GAME -> {
+                val gameId = messageEvent.data.toString(Charsets.UTF_8).trim()
+                if (gameId.isNotEmpty()) {
+                    if (nodeId !in PhoneWearMirrorHub.activeMirrorNodes()) {
+                        PhoneWearMirrorHub.addMirrorWatch(nodeId, isNearby = true)
+                    }
+                    scope.launch {
+                        runCatching { SettingsStore(applicationContext).setLastGameId(gameId) }
+                        PhoneWearSyncBus.notifySwitchGameRequested(gameId, nodeId)
+                        if (!PhoneWearMirrorHub.isMainAppForeground()) {
+                            PhoneWearMirrorService.switchGameForWatch(applicationContext, gameId, nodeId)
+                        }
+                    }
+                }
+            }
+
             WearSyncManager.PATH_REMOTE_INPUT -> {
                 val cmd = messageEvent.data.toString(Charsets.UTF_8)
+                if (cmd.startsWith("SWITCH:")) {
+                    val gameId = cmd.removePrefix("SWITCH:").trim()
+                    if (gameId.isNotEmpty()) {
+                        scope.launch {
+                            runCatching { SettingsStore(applicationContext).setLastGameId(gameId) }
+                            PhoneWearSyncBus.notifySwitchGameRequested(gameId, nodeId)
+                            if (!PhoneWearMirrorHub.isMainAppForeground()) {
+                                PhoneWearMirrorService.switchGameForWatch(applicationContext, gameId, nodeId)
+                            }
+                        }
+                    }
+                    return
+                }
                 if (nodeId !in PhoneWearMirrorHub.activeMirrorNodes()) {
                     PhoneWearMirrorHub.addMirrorWatch(nodeId, isNearby = true)
                 }
@@ -127,13 +152,15 @@ class PhoneWearListenerService : WearableListenerService() {
                             val entry = catalog.firstOrNull { it.id == prefs.lastGameId && it.isPlayable }
                                 ?: catalog.firstOrNull { it.isPlayable }
                                 ?: return@launch
-                            WearSyncManager(applicationContext).syncGameToWatches(
+                            val syncMgr = WearSyncManager(applicationContext)
+                            syncMgr.syncGameToWatches(
                                 entry = entry,
                                 prefs = prefs,
                                 repo = repo,
                                 liveStateBytes = repo.loadStateBytes(entry.id),
                                 targetNodeId = nodeId
                             )
+                            syncMgr.pushPlayableCatalog(catalog.filter { it.isPlayable }, targetNodeId = nodeId)
                         }
                     }
                 }
@@ -144,8 +171,8 @@ class PhoneWearListenerService : WearableListenerService() {
     /**
      * Executes a Watch Face tap (A/B/C/Shell Tap) or periodic live-frame tick without requiring
      * background startForegroundService():
-     *  1. Live MainActivity or PhoneWearMirrorService (instant in-process dispatch + immediate VRAM reply)
-     *  2. Live BrickWidgetLiveService (instant in-process dispatch + immediate VRAM reply)
+     *  1. Live MainActivity or PhoneWearMirrorService (instant in-process dispatch + 2-phase VRAM reply)
+     *  2. Live BrickWidgetLiveService (instant in-process dispatch + 2-phase VRAM reply)
      *  3. Headless coroutine snapshot step (works even when phone app is completely closed in pocket!)
      */
     private suspend fun handleWatchFaceCommandOrTick(nodeId: String, cmd: String, isButtonCmd: Boolean) {
@@ -160,15 +187,21 @@ class PhoneWearListenerService : WearableListenerService() {
         // 1. Live MainActivity or PhoneWearMirrorService already running in-process
         if (isButtonCmd && cmd.isNotBlank()) {
             if (PhoneWearMirrorHub.dispatchRemoteInput(cmd, routeAudioToWatch = false)) {
-                delay(200L)
-                PhoneWearMirrorHub.getLastKnownVram().second?.let { vram ->
-                    runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, vram) }
+                delay(150L)
+                val firstVram = PhoneWearMirrorHub.getLastKnownVram().second
+                if (firstVram != null) {
+                    runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, firstVram).await() }
+                }
+                delay(180L)
+                val secondVram = PhoneWearMirrorHub.getLastKnownVram().second
+                if (secondVram != null && (firstVram == null || !firstVram.contentEquals(secondVram))) {
+                    runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, secondVram).await() }
                 }
                 return
             }
         } else if (PhoneWearMirrorHub.isMainAppForeground() || PhoneWearMirrorHub.hasMirrorWatches()) {
             PhoneWearMirrorHub.getLastKnownVram().second?.let { vram ->
-                runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, vram) }
+                runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, vram).await() }
                 return
             }
         }
@@ -183,15 +216,21 @@ class PhoneWearListenerService : WearableListenerService() {
         // 2. Live Home Screen Widget service is already running this game
         if (isButtonCmd && rawBtn.isNotBlank()) {
             if (BrickWidgetLiveService.dispatchButtonPressForGame(entry.id, rawBtn)) {
-                delay(210L)
-                BrickWidgetLiveService.latestVramForGame(entry.id)?.let { vram ->
-                    runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, vram) }
-                    return
+                delay(160L)
+                val firstVram = BrickWidgetLiveService.latestVramForGame(entry.id)
+                if (firstVram != null) {
+                    runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, firstVram).await() }
                 }
+                delay(180L)
+                val secondVram = BrickWidgetLiveService.latestVramForGame(entry.id)
+                if (secondVram != null && (firstVram == null || !firstVram.contentEquals(secondVram))) {
+                    runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, secondVram).await() }
+                }
+                return
             }
         } else {
             BrickWidgetLiveService.latestVramForGame(entry.id)?.let { vram ->
-                runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, vram) }
+                runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, vram).await() }
                 return
             }
         }
@@ -229,27 +268,8 @@ class PhoneWearListenerService : WearableListenerService() {
             if (stepResult != null) {
                 repo.saveVramSnapshot(entry.id, stepResult.first)
                 repo.saveStateBytes(entry.id, stepResult.second)
-                runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, stepResult.first) }
+                runCatching { msgClient.sendMessage(nodeId, WearSyncManager.PATH_LIVE_VRAM, stepResult.first).await() }
             }
         }
-    }
-
-    private fun applyStateBackZip(zipBytes: ByteArray) {
-        val entries = mutableMapOf<String, ByteArray>()
-        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
-            var ze = zis.nextEntry
-            while (ze != null) {
-                if (!ze.isDirectory) entries[ze.name] = zis.readBytes()
-                zis.closeEntry()
-                ze = zis.nextEntry
-            }
-        }
-        val metaText = entries["meta.json"]?.toString(Charsets.UTF_8) ?: return
-        val gameId = json.parseToJsonElement(metaText).jsonObject["id"]?.jsonPrimitive?.content ?: return
-        val repo = GameRepository(applicationContext)
-        entries["state.bin"]?.let { repo.saveStateBytes(gameId, it) }
-        entries["eeprom.bin"]?.let { repo.eepromFileFor(gameId).writeBytes(it) }
-        PhoneWearSyncBus.notifyStateUpdated(gameId)
-        BrickWidgetProvider.refreshAllWidgets(applicationContext)
     }
 }

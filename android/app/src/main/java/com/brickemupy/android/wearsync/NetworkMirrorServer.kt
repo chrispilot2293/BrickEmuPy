@@ -34,6 +34,7 @@ object NetworkMirrorServer {
     const val TYPE_AUDIO: Byte = 0x02
     const val TYPE_AUDIO_RESET: Byte = 0x03
     const val TYPE_BUNDLE: Byte = 0x04
+    const val TYPE_CATALOG: Byte = 0x05
     const val TYPE_INPUT: Byte = 0x10
     const val TYPE_PING: Byte = 0x7F
     const val TYPE_PONG: Byte = 0x7E
@@ -182,13 +183,26 @@ object NetworkMirrorServer {
                         TYPE_PING -> session.enqueue(TYPE_PONG, ByteArray(0))
                         TYPE_INPUT -> {
                             val cmd = payload.toString(Charsets.UTF_8)
-                            if (cmd == "SYNC_REQ") {
-                                PhoneWearSyncBus.notifyMirrorStarted("net:${session.id}")
-                            } else {
-                                PhoneWearMirrorHub.addNetworkClient(session.id)
-                                val handled = PhoneWearMirrorHub.dispatchRemoteInput(cmd)
-                                if (!handled && !PhoneWearMirrorHub.isMainAppForeground()) {
-                                    PhoneWearMirrorService.startForWatch(ctx, "net:${session.id}")
+                            when {
+                                cmd == "SYNC_REQ" -> {
+                                    PhoneWearSyncBus.notifyMirrorStarted("net:${session.id}")
+                                }
+                                cmd.startsWith("SWITCH:") -> {
+                                    val gameId = cmd.removePrefix("SWITCH:").trim()
+                                    if (gameId.isNotEmpty()) {
+                                        PhoneWearMirrorHub.addNetworkClient(session.id)
+                                        PhoneWearSyncBus.notifySwitchGameRequested(gameId, "net:${session.id}")
+                                        if (!PhoneWearMirrorHub.isMainAppForeground()) {
+                                            PhoneWearMirrorService.switchGameForWatch(ctx, gameId, "net:${session.id}")
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    PhoneWearMirrorHub.addNetworkClient(session.id)
+                                    val handled = PhoneWearMirrorHub.dispatchRemoteInput(cmd)
+                                    if (!handled && !PhoneWearMirrorHub.isMainAppForeground()) {
+                                        PhoneWearMirrorService.startForWatch(ctx, "net:${session.id}")
+                                    }
                                 }
                             }
                         }
@@ -234,6 +248,15 @@ object NetworkMirrorServer {
         for (c in clients) {
             if (targetClientId == null || targetClientId == c.id || targetClientId == "net:${c.id}") {
                 c.enqueue(TYPE_BUNDLE, zipBytes)
+            }
+        }
+    }
+
+    fun broadcastCatalog(catalogBytes: ByteArray, targetClientId: String? = null) {
+        if (clients.isEmpty() || catalogBytes.isEmpty()) return
+        for (c in clients) {
+            if (targetClientId == null || targetClientId == c.id || targetClientId == "net:${c.id}") {
+                c.enqueue(TYPE_CATALOG, catalogBytes)
             }
         }
     }

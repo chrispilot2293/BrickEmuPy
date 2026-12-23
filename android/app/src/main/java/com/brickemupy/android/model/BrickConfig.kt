@@ -5,8 +5,10 @@ import kotlinx.serialization.json.JsonObject
 
 enum class GameCategory(val displayName: String) {
     ALL("All"),
+    TAMAGOTCHI("Tamagotchi"),
+    DIGIMON("Digimon"),
+    VIRTUAL_PETS("Other Virtual Pets"),
     BRICK_GAMES("Brick Games"),
-    VIRTUAL_PETS("Virtual Pets"),
     LCD_GAMES("LCD Games"),
     IMPORTED("Imported")
 }
@@ -42,23 +44,55 @@ data class BrickGameEntry(
     val buttons: List<BrickButtonDef> = emptyList(),
     val displayDefaults: BrickDisplayDefaults = BrickDisplayDefaults(),
     val svgOutputElements: List<String> = emptyList(),
-    val rawConfigJson: JsonObject? = null
+    val rawConfigJson: JsonObject? = null,
+    val releaseOrder: Int = Int.MAX_VALUE,
+    val releaseYear: String = ""
 ) {
     val isPlayable: Boolean
         get() = romPathRaw == null || hasBundledRom || hasExternalRom
 }
 
 object GameNameFormatter {
-    private val virtualPetKeywords = listOf(
-        "tamagotchi", "digimon", "digivice", "pikachu", "mickey",
+    private val tamagotchiReleaseSchedule: Map<String, Pair<Int, String>> = mapOf(
+        "tamagotchip1j" to (101 to "Nov 1996"),
+        "tamagotchip1" to (102 to "May 1997"),
+        "tamagotchip2" to (103 to "1997 (Gen 2)"),
+        "tamagotchimothra" to (104 to "Jul 1997"),
+        "tamagotchiangel" to (105 to "Aug 1997"),
+        "tamagotchigenjintch" to (106 to "Nov 1997"),
+        "tamagotchimorino" to (107 to "Feb 1998"),
+        "tamagotchiumino" to (108 to "Mar 1998"),
+        "tamagotchiyasashii" to (109 to "May 1998"),
+        "tamagotchiv3us" to (110 to "Feb 2006"),
+        "tamagotchiv3eu" to (111 to "Feb 2006"),
+        "tamagotchiuratamav160" to (112 to "Jul 2006"),
+        "tamagotchimini2017" to (113 to "Oct 2017")
+    )
+
+    private val digimonReleaseSchedule: Map<String, Pair<Int, String>> = mapOf(
+        "digimonv1ja" to (201 to "Jun 1997"),
+        "digimonv1jb" to (202 to "Jun 1997"),
+        "digimonv1es" to (203 to "Dec 1997"),
+        "digimonv2j" to (204 to "Dec 1997"),
+        "digimonv3j" to (205 to "Mar 1998"),
+        "digimonv4j" to (206 to "May 1998"),
+        "dpowerdigiviceeu101" to (207 to "2001"),
+        "dtectordigiviceusv2" to (208 to "2002")
+    )
+
+    private val otherVirtualPetKeywords = listOf(
+        "pikachu", "mickey",
         "apollo2in1", "apolloprince", "apollo8in1", "elfin", "puppy",
         "bigcat", "gyaoppi", "hitorikko", "minipets", "nikko"
     )
 
     private val brickGameKeywords = listOf(
-        "e23", "e88", "es88", "keychain55", "ga878", "ga888",
-        "micon", "kc32", "apollo126", "apollo18", "nugget", "brick"
+        "e23", "e33", "e88", "es88", "keychain55", "ga878", "ga888",
+        "micon", "kc32", "apollo126", "apollo18", "nugget", "brick", "mametamagotch"
     )
+
+    private fun normalizeKey(fileName: String): String =
+        fileName.removeSuffix(".brick").lowercase().replace(Regex("[^a-z0-9]"), "")
 
     fun formatTitle(fileName: String): String {
         val base = fileName.removeSuffix(".brick")
@@ -75,9 +109,31 @@ object GameNameFormatter {
 
     fun categorize(fileName: String, isImported: Boolean): GameCategory {
         if (isImported) return GameCategory.IMPORTED
-        val lower = fileName.removeSuffix(".brick").lowercase().replace("_", "").replace("-", "")
-        if (virtualPetKeywords.any { lower.contains(it) }) return GameCategory.VIRTUAL_PETS
-        if (brickGameKeywords.any { lower.contains(it) }) return GameCategory.BRICK_GAMES
+        val key = normalizeKey(fileName)
+        if (key == "mametamagotch") return GameCategory.BRICK_GAMES
+        if (key in tamagotchiReleaseSchedule || key.contains("tamagotchi")) return GameCategory.TAMAGOTCHI
+        if (key in digimonReleaseSchedule || key.contains("digimon") || key.contains("digivice")) return GameCategory.DIGIMON
+        if (otherVirtualPetKeywords.any { key.contains(it) }) return GameCategory.VIRTUAL_PETS
+        if (brickGameKeywords.any { key.contains(it) }) return GameCategory.BRICK_GAMES
         return GameCategory.LCD_GAMES
+    }
+
+    fun releaseInfo(fileName: String): Pair<Int, String> {
+        val key = normalizeKey(fileName)
+        tamagotchiReleaseSchedule[key]?.let { return it }
+        digimonReleaseSchedule[key]?.let { return it }
+        if (key != "mametamagotch" && key.contains("tamagotchi")) return 199 to ""
+        if (key.contains("digimon") || key.contains("digivice")) return 299 to ""
+        return Int.MAX_VALUE to ""
+    }
+
+    fun categoryPriority(category: GameCategory): Int = when (category) {
+        GameCategory.TAMAGOTCHI -> 0
+        GameCategory.DIGIMON -> 1
+        GameCategory.VIRTUAL_PETS -> 2
+        GameCategory.BRICK_GAMES -> 3
+        GameCategory.LCD_GAMES -> 4
+        GameCategory.IMPORTED -> 5
+        GameCategory.ALL -> 6
     }
 }

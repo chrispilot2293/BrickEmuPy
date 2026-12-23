@@ -230,13 +230,22 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             onBundle = { zipBytes ->
                 val syncedId = runCatching { store.unpackSyncedBundle(zipBytes) }.getOrNull()
                 if (syncedId != null) {
+                    WearSceneCache.invalidate(syncedId)
                     WearSyncBus.notifyBundleReceived(syncedId)
-                    BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                    if (store.liveMirrorMode) {
+                        BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                    }
                 }
             },
             onDisconnected = {
                 if (transportModeState == WatchTransportMode.WIFI_DIRECT) {
                     transportModeState = WatchTransportMode.LOCAL
+                }
+            },
+            onCatalog = { catalogBytes ->
+                if (catalogBytes.isNotEmpty()) {
+                    store.saveRemoteCatalog(catalogBytes.toString(Charsets.UTF_8))
+                    WearSyncBus.notifyCatalogUpdated()
                 }
             }
         )
@@ -270,19 +279,21 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private fun handleIncomingLiveVram(data: ByteArray) {
         if (!isLiveMirrorActive || data.isEmpty()) return
         latestVram = data
+        val gameId = currentItem?.id
+        if (gameId != null) {
+            WearLiveVramCache.put(gameId, data)
+        }
         val now = SystemClock.uptimeMillis()
         if (isAmbientState) {
             notifyAmbientFrameIfNeeded(now)
         } else {
             viewRef?.get()?.updateVram(data)
         }
-        val gameId = currentItem?.id
         if (gameId != null && now - lastVramSaveMs > 2500L) {
             lastVramSaveMs = now
             val copy = data.copyOf()
             ioScope.launch {
                 store.saveLastVram(gameId, copy)
-                BrickComplicationRefresher.requestLcdRefresh(applicationContext)
             }
         }
     }
@@ -296,6 +307,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     }
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
+        if (messageEvent.path == WearSyncListenerService.PATH_PLAYABLE_CATALOG && messageEvent.data.isNotEmpty()) {
+            store.saveRemoteCatalog(messageEvent.data.toString(Charsets.UTF_8))
+            WearSyncBus.notifyCatalogUpdated()
+            return
+        }
         if (!isLiveMirrorActive) return
         when (messageEvent.path) {
             WearSyncListenerService.PATH_LIVE_VRAM -> handleIncomingLiveVram(messageEvent.data)
@@ -338,6 +354,24 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 }
             }
         }
+    }
+
+    /**
+     * Instructs the paired phone (over Wi-Fi Direct TCP, Bluetooth, or Cloud Sync) to immediately
+     * kill its currently running ROM and switch to [gameId] in Live Mirror Mode.
+     */
+    private suspend fun sendMirrorSwitchGame(gameId: String): Boolean = withContext(Dispatchers.IO) {
+        if (networkClient.isConnected() && networkClient.sendInput("SWITCH:$gameId")) {
+            return@withContext true
+        }
+        val phoneId = connectedPhoneNodeId ?: findReachablePhoneNode()?.id?.also { connectedPhoneNodeId = it }
+            ?: return@withContext false
+        runCatching {
+            Wearable.getMessageClient(applicationContext)
+                .sendMessage(phoneId, WearSyncListenerService.PATH_MIRROR_SWITCH_GAME, gameId.toByteArray(Charsets.UTF_8))
+                .await()
+            true
+        }.getOrDefault(false)
     }
 
     private suspend fun findReachablePhoneNode(): com.google.android.gms.wearable.Node? {
@@ -417,31 +451,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         transportModeState = WatchTransportMode.LOCAL
     }
 
-    private suspend fun syncStateBackToPhone(item: WearGameItem): String = withContext(Dispatchers.IO) {
-        if (isLiveMirrorActive) return@withContext "Already live-synced with phone!"
-        val stateBytes = bridge.exportStateBytes()
-        if (stateBytes != null) {
-            store.saveLocalState(item, stateBytes)
-        }
-        val nodes = runCatching { Wearable.getNodeClient(applicationContext).connectedNodes.await() }
-            .getOrDefault(emptyList())
-        if (nodes.isEmpty()) return@withContext "No phone connected"
-
-        val zipBytes = store.buildStateBackZip(item, stateBytes)
-        val channelClient = Wearable.getChannelClient(applicationContext)
-        var sent = 0
-        for (node in nodes) {
-            runCatching {
-                val ch = channelClient.openChannel(node.id, WearSyncListenerService.PATH_STATE_BACK).await()
-                val out = channelClient.getOutputStream(ch).await()
-                out.use { it.write(zipBytes) }
-                channelClient.close(ch).await()
-                sent++
-            }
-        }
-        if (sent > 0) "Synced state to phone" else "Phone sync failed"
-    }
-
     private suspend fun requestSyncFromPhone(): String = withContext(Dispatchers.IO) {
         if (networkClient.isConnected() && networkClient.sendInput("SYNC_REQ")) {
             return@withContext "Pulling active ROM over Wi-Fi…"
@@ -460,6 +469,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private fun WearEmulatorApp() {
         val scope = rememberCoroutineScope()
         var games by remember { mutableStateOf<List<WearGameItem>>(emptyList()) }
+        var remoteCatalog by remember { mutableStateOf<List<WearRemoteGameEntry>>(store.loadRemoteCatalog()) }
         var activePrepared by remember { mutableStateOf<WearPreparedGame?>(null) }
         var fullScreenLcd by remember { mutableStateOf(store.fullScreenLcdMode) }
         var liveMirror by remember { mutableStateOf(store.liveMirrorMode) }
@@ -490,7 +500,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 loading = true
                 showMenu = false
 
-                // Stop any previous local Python session cleanly
+                // Stop any previous local Python session cleanly (kill old ROM completely!)
                 currentItem?.let { prev ->
                     if (!isLiveMirrorActive) {
                         withContext(Dispatchers.IO) {
@@ -510,6 +520,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 val oldScene = activePrepared?.svgScene
                 currentItem = item
                 store.activeGameId = item.id
+                WearSceneCache.invalidate(item.id)
                 activePrepared = prepared
                 loading = false
 
@@ -536,10 +547,12 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         // Phone unreachable on BT, Wi-Fi, and Cloud -> fall back seamlessly to Standalone Local Watch Mode!
                         isLiveMirrorActive = false
                         liveMirror = false
-                        statusBanner = "Phone offline — running locally"
+                        store.liveMirrorMode = false
+                        statusBanner = "Phone offline — Standalone (no state sync)"
                         startLocalEmulation(prepared) { msg -> statusBanner = msg }
                     }
                 } else {
+                    // Standalone local mode: state syncing with phone is completely disabled!
                     isLiveMirrorActive = false
                     stopPhoneMirrorSessionAsync()
                     startLocalEmulation(prepared) { msg -> statusBanner = msg }
@@ -555,6 +568,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         LaunchedEffect(Unit) {
             val list = store.listGames()
             games = list
+            remoteCatalog = store.loadRemoteCatalog()
             val first = list.firstOrNull { it.id == store.activeGameId } ?: list.firstOrNull()
             if (first != null) {
                 loadWearGame(first, useLiveMirror = liveMirror)
@@ -563,16 +577,27 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
-        // Auto-reload whenever phone pushes a new ROM / SVG bundle
+        // Refresh Mirror Mode playable phone catalog whenever phone pushes updates
+        LaunchedEffect(Unit) {
+            WearSyncBus.catalogUpdated.collect {
+                remoteCatalog = store.loadRemoteCatalog()
+            }
+        }
+
+        // Auto-reload when phone pushes a bundle ONLY in Mirror Mode (Standalone mode ignores phone state sync!)
         LaunchedEffect(Unit) {
             WearSyncBus.bundleReceived.collect { syncedId ->
                 val list = store.listGames()
                 games = list
                 fullScreenLcd = store.fullScreenLcdMode
+                if (!liveMirror) {
+                    // Standalone mode: ROM is available locally, do NOT interrupt or sync state!
+                    return@collect
+                }
                 val target = list.firstOrNull { it.id == syncedId }
                 if (target != null && (currentItem?.id != target.id || !isLiveMirrorActive)) {
-                    statusBanner = if (liveMirror) "Live Mirror: ${target.displayName}" else "Saved to watch: ${target.displayName}"
-                    loadWearGame(target, useLiveMirror = liveMirror)
+                    statusBanner = "Live Mirror: ${target.displayName}"
+                    loadWearGame(target, useLiveMirror = true)
                 }
             }
         }
@@ -667,6 +692,16 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
+        // Combined Mirror Mode device switcher list (all playable phone ROMs + any locally stored watch ROMs)
+        val mirrorSwitchDevices = remember(remoteCatalog, games) {
+            val byId = LinkedHashMap<String, WearRemoteGameEntry>()
+            for (r in remoteCatalog) byId[r.id] = r
+            for (g in games) {
+                if (g.id !in byId) byId[g.id] = WearRemoteGameEntry(g.id, g.displayName, g.core)
+            }
+            byId.values.toList()
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -727,7 +762,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 }
             } else if (showMenu) {
                 WearQuickMenu(
-                    games = games,
+                    localGames = games,
+                    mirrorDevices = mirrorSwitchDevices,
                     activeId = activePrepared?.item?.id,
                     fullScreenLcd = fullScreenLcd,
                     liveMirror = liveMirror,
@@ -800,11 +836,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         store.audioMuted = muted
                         audioEngine.setMuted(muted)
                     },
-                    onSyncToPhone = {
-                        val item = activePrepared?.item ?: return@WearQuickMenu
-                        showMenu = false
-                        scope.launch { statusBanner = syncStateBackToPhone(item) }
-                    },
                     onPullFromPhone = {
                         showMenu = false
                         scope.launch { statusBanner = requestSyncFromPhone() }
@@ -822,8 +853,56 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         }
                         showMenu = false
                     },
-                    onSelectGame = { selected ->
-                        // Selecting a specific local watch ROM switches cleanly to Standalone Local Mode
+                    onStopRom = {
+                        showMenu = false
+                        scope.launch {
+                            val prev = currentItem
+                            withContext(Dispatchers.IO) {
+                                if (!isLiveMirrorActive && prev != null) {
+                                    bridge.exportStateBytes()?.let { store.saveLocalState(prev, it) }
+                                }
+                                bridge.stopSession()
+                                audioEngine.reset()
+                            }
+                            if (isLiveMirrorActive) {
+                                stopPhoneMirrorSessionAsync()
+                            }
+                            activePrepared?.svgScene?.recycle()
+                            activePrepared = null
+                            currentItem = null
+                            statusBanner = "Stopped ROM"
+                        }
+                    },
+                    onSelectMirrorDevice = { selected ->
+                        // Stay in Mirror Mode and automatically switch the phone to this device (killing the old ROM)!
+                        showMenu = false
+                        scope.launch {
+                            statusBanner = "Switching phone to ${selected.displayName}…"
+                            val ok = sendMirrorSwitchGame(selected.id)
+                            if (ok) {
+                                games.firstOrNull { it.id == selected.id }?.let { localMatch ->
+                                    if (currentItem?.id != localMatch.id) {
+                                        val prep = runCatching { store.prepareGame(localMatch) }.getOrNull()
+                                        if (prep != null) {
+                                            val old = activePrepared?.svgScene
+                                            currentItem = localMatch
+                                            store.activeGameId = localMatch.id
+                                            WearSceneCache.invalidate(localMatch.id)
+                                            activePrepared = prep
+                                            latestVram = null
+                                            audioEngine.reset()
+                                            store.loadLastVram(localMatch.id)?.let { viewRef?.get()?.updateVram(it) }
+                                            if (old != null && old !== prep.svgScene) old.recycle()
+                                        }
+                                    }
+                                }
+                            } else {
+                                statusBanner = "Could not reach phone to switch"
+                            }
+                        }
+                    },
+                    onSelectStandaloneGame = { selected ->
+                        // Standalone mode: state syncing disabled, cleanly kills old ROM and runs locally
                         liveMirror = false
                         store.liveMirrorMode = false
                         loadWearGame(selected, useLiveMirror = false)
@@ -1248,7 +1327,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
 @Composable
 private fun WearQuickMenu(
-    games: List<WearGameItem>,
+    localGames: List<WearGameItem>,
+    mirrorDevices: List<WearRemoteGameEntry>,
     activeId: String?,
     fullScreenLcd: Boolean,
     liveMirror: Boolean,
@@ -1269,11 +1349,12 @@ private fun WearQuickMenu(
     onCycleWatchFaceAodColor: () -> Unit,
     onCycleShellTapMode: () -> Unit,
     onToggleMute: () -> Unit,
-    onSyncToPhone: () -> Unit,
     onPullFromPhone: () -> Unit,
     onSyncClock: () -> Unit,
     onReset: () -> Unit,
-    onSelectGame: (WearGameItem) -> Unit,
+    onStopRom: () -> Unit,
+    onSelectMirrorDevice: (WearRemoteGameEntry) -> Unit,
+    onSelectStandaloneGame: (WearGameItem) -> Unit,
     onExitApp: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -1303,6 +1384,19 @@ private fun WearQuickMenu(
                     fontSize = 11.sp
                 )
             }
+        }
+        item {
+            Text(
+                text = if (liveMirror) {
+                    "Live synced with phone in real time"
+                } else {
+                    "Standalone: local watch ROM only (state sync disabled)"
+                },
+                fontSize = 9.sp,
+                color = Color(0xFF9EC4BC),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         item {
             FilledTonalButton(onClick = onToggleSwipeControls, modifier = Modifier.fillMaxWidth()) {
@@ -1375,20 +1469,13 @@ private fun WearQuickMenu(
                 Text(if (wfFullScreen) "Watch Face: Fill LCD" else "Watch Face: Shell", fontSize = 11.sp)
             }
         }
-        if (!liveMirror) {
+        if (liveMirror) {
             item {
-                FilledTonalButton(onClick = onSyncToPhone, modifier = Modifier.fillMaxWidth()) {
+                FilledTonalButton(onClick = onPullFromPhone, modifier = Modifier.fillMaxWidth()) {
                     Icon(WearIcons.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
-                    Text("Push State to Phone", fontSize = 11.sp)
+                    Text("Refresh Active Mirror ROM", fontSize = 11.sp)
                 }
-            }
-        }
-        item {
-            FilledTonalButton(onClick = onPullFromPhone, modifier = Modifier.fillMaxWidth()) {
-                Icon(WearIcons.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(6.dp))
-                Text("Pull Active ROM", fontSize = 11.sp)
             }
         }
         item {
@@ -1416,20 +1503,51 @@ private fun WearQuickMenu(
                 Text("Reset Handheld", fontSize = 11.sp)
             }
         }
-        if (games.isNotEmpty()) {
+        if (!liveMirror && activeId != null) {
+            item {
+                FilledTonalButton(onClick = onStopRom, modifier = Modifier.fillMaxWidth()) {
+                    Text("Stop ROM", fontSize = 11.sp)
+                }
+            }
+        }
+        if (liveMirror && mirrorDevices.isNotEmpty()) {
             item {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Offline Local ROMs",
+                    text = "Switch Phone Device (Mirror)",
+                    fontSize = 11.sp,
+                    color = Color(0xFF7CFFB2),
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+            }
+            items(mirrorDevices, key = { "m_" + it.id }) { dev ->
+                FilledTonalButton(
+                    onClick = { onSelectMirrorDevice(dev) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (dev.id == activeId) "● ${dev.displayName}" else dev.displayName,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        } else if (!liveMirror && localGames.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Standalone Watch ROMs",
                     fontSize = 11.sp,
                     color = Color(0xFF9EC4BC),
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center
                 )
             }
-            items(games, key = { it.id }) { g ->
+            items(localGames, key = { "s_" + it.id }) { g ->
                 FilledTonalButton(
-                    onClick = { onSelectGame(g) },
+                    onClick = { onSelectStandaloneGame(g) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(

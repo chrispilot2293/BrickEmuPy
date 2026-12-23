@@ -27,7 +27,7 @@ A native Android and Wear OS port of [azya52/BrickEmuPy](https://github.com/azya
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[BrickEmuPy-Android-v1.7.2-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/BrickEmuPy-Android-v1.7.2-signed.apk)** *(includes the embedded Wear OS companion app)*
+   - **[BrickEmuPy-Android-v1.8.0-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/BrickEmuPy-Android-v1.8.0-signed.apk)** *(includes the embedded Wear OS companion app)*
    - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
@@ -42,7 +42,7 @@ Because BrickEmuPy is distributed directly as an APK rather than through Google 
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch BrickEmuPy directly on your watch.
 3. By default, the watch launches in **Live Phone Mirror** mode for zero-lag real-time synced play (including 4 MHz SPLB32 Tamagotchis!), or you can switch to **Standalone Watch** mode in the watch menu to play synced ROMs offline from local watch storage.
 
-*(Prefer manual sideloading? You can also download the standalone **[BrickEmuPy-WearOS-v1.7.2-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/BrickEmuPy-WearOS-v1.7.2-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[BrickEmuPy-WearOS-v1.8.0-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/BrickEmuPy-WearOS-v1.8.0-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.

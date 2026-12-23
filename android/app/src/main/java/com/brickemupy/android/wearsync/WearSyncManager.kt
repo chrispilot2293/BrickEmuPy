@@ -43,6 +43,9 @@ object PhoneWearSyncBus {
     private val _mirrorStarted = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val mirrorStarted: SharedFlow<String> = _mirrorStarted.asSharedFlow()
 
+    private val _switchGameRequested = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
+    val switchGameRequested: SharedFlow<Pair<String, String>> = _switchGameRequested.asSharedFlow()
+
     fun notifyStateUpdated(gameId: String) {
         _stateUpdatedFromWatch.tryEmit(gameId)
     }
@@ -53,6 +56,10 @@ object PhoneWearSyncBus {
 
     fun notifyMirrorStarted(nodeId: String) {
         _mirrorStarted.tryEmit(nodeId)
+    }
+
+    fun notifySwitchGameRequested(gameId: String, nodeId: String) {
+        _switchGameRequested.tryEmit(gameId to nodeId)
     }
 }
 
@@ -99,7 +106,7 @@ object PhoneWearMirrorHub {
     private const val MIN_BT_VRAM_INTERVAL_MS = 55L     // ~18 FPS over Bluetooth
     private const val MIN_NET_VRAM_INTERVAL_MS = 48L    // ~20 FPS over Direct Wi-Fi / Network TCP
     private const val MIN_CLOUD_VRAM_INTERVAL_MS = 140L // ~7 FPS adaptive cadence for Cloud Sync (Wi-Fi / Mobile LTE)
-    private const val MIN_WATCHFACE_PUSH_INTERVAL_MS = 1100L // ~1 Hz live Watch Face sync without draining battery
+    private const val MIN_WATCHFACE_PUSH_INTERVAL_MS = 350L // ~3 FPS live Watch Face updates when awake!
     private const val AUDIO_COALESCE_FAST_MS = 75L      // Lets full SPLB32 beep runs collapse into 1 tiny 40-byte event!
     private const val AUDIO_COALESCE_CLOUD_MS = 100L    // Cloud Sync (Wi-Fi / Mobile LTE)
     private const val AUDIO_IMMEDIATE_FLUSH_BYTES = 16384
@@ -134,9 +141,25 @@ object PhoneWearMirrorHub {
         if (subscribed) {
             watchFaceSubNodes.add(nodeId)
             lastWatchFacePushMs.set(0L)
+            forceNextVramPush.set(true)
         } else {
             watchFaceSubNodes.remove(nodeId)
         }
+    }
+
+    fun hasWatchFaceSubscribers(): Boolean = watchFaceSubNodes.isNotEmpty()
+
+    fun hasAnyWearConsumers(): Boolean = hasMirrorWatches() || hasWatchFaceSubscribers()
+
+    fun updateLastKnownVram(gameId: String?, vram: ByteArray) {
+        val copy = vram.copyOf()
+        lastKnownVram = copy
+        if (gameId != null) lastKnownGameId = gameId
+    }
+
+    fun clearLastKnownVram() {
+        lastKnownVram = null
+        lastSentVram = null
     }
 
     fun getLastKnownVram(): Pair<String?, ByteArray?> = lastKnownGameId to lastKnownVram?.copyOf()
@@ -164,6 +187,8 @@ object PhoneWearMirrorHub {
         for (cid in networkClients) out.add("net:$cid")
         return out
     }
+
+    fun activeWatchFaceNodes(): Set<String> = watchFaceSubNodes.toSet()
 
     fun isMainAppForeground(): Boolean = mainAppForeground.get()
 
@@ -399,6 +424,8 @@ class WearSyncManager(private val context: Context) {
         const val PATH_WATCHFACE_CMD = "/brickemupy/watchface/cmd"
         const val PATH_WATCHFACE_TICK = "/brickemupy/watchface/tick"
         const val PATH_WATCHFACE_SUB = "/brickemupy/watchface/sub"
+        const val PATH_MIRROR_SWITCH_GAME = "/brickemupy/mirror/switch_game"
+        const val PATH_PLAYABLE_CATALOG = "/brickemupy/sync/catalog"
     }
 
     suspend fun queryPairedWatches(): List<PairedWatchInfo> = withContext(Dispatchers.IO) {
@@ -490,6 +517,33 @@ class WearSyncManager(private val context: Context) {
         }
     }
 
+    /**
+     * Pushes a compact list of playable phone handhelds to watches so Mirror Mode can switch
+     * directly to any playable ROM on the phone (shutting down the previous ROM automatically).
+     */
+    suspend fun pushPlayableCatalog(
+        playableEntries: List<BrickGameEntry>,
+        targetNodeId: String? = null
+    ) = withContext(Dispatchers.IO) {
+        if (playableEntries.isEmpty()) return@withContext
+        val payload = playableEntries.joinToString("\n") { e ->
+            "${e.id}|${e.displayName.replace('|', ' ')}|${e.core}"
+        }.toByteArray(Charsets.UTF_8)
+        if (targetNodeId != null && targetNodeId.startsWith("net:")) {
+            NetworkMirrorServer.broadcastCatalog(payload, targetNodeId)
+            return@withContext
+        }
+        if (targetNodeId == null && NetworkMirrorServer.connectedClientCount() > 0) {
+            NetworkMirrorServer.broadcastCatalog(payload)
+        }
+        val watches = queryPairedWatches()
+        val targets = if (targetNodeId != null) watches.filter { it.nodeId == targetNodeId } else watches
+        val msgClient = Wearable.getMessageClient(context)
+        for (w in targets) {
+            runCatching { msgClient.sendMessage(w.nodeId, PATH_PLAYABLE_CATALOG, payload).await() }
+        }
+    }
+
     suspend fun triggerRemoteInstallPrompt(nodeId: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val helper = RemoteActivityHelper(context, Executors.newSingleThreadExecutor())
@@ -506,7 +560,7 @@ class WearSyncManager(private val context: Context) {
             val resId = context.resources.getIdentifier("android_wear_micro_apk", "raw", context.packageName)
             if (resId == 0) return null
             val outDir = File(context.cacheDir, "wear_apk_export").apply { mkdirs() }
-            val outFile = File(outDir, "BrickEmuPy-WearOS-v1.7.2-signed.apk")
+            val outFile = File(outDir, "BrickEmuPy-WearOS-v1.8.0-signed.apk")
             context.resources.openRawResource(resId).use { input ->
                 outFile.outputStream().use { output -> input.copyTo(output) }
             }

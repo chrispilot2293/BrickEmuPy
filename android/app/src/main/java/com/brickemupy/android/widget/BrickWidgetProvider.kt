@@ -92,14 +92,27 @@ class BrickWidgetProvider : AppWidgetProvider() {
         ): Pair<Int, Int> {
             val aspect = if (fullScreenLcd) {
                 val lcd = scene.lcdDisplayBounds
-                (lcd.width() / lcd.height().coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
+                (lcd.width() / lcd.height().coerceAtLeast(1f)).coerceIn(0.30f, 3.5f)
             } else {
-                (scene.viewBoxWidth / scene.viewBoxHeight.coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
+                (scene.viewBoxWidth / scene.viewBoxHeight.coerceAtLeast(1f)).coerceIn(0.30f, 3.5f)
             }
-            val h = sqrt(MAX_WIDGET_BITMAP_PIXELS / aspect)
-            val w = h * aspect
-            val bmpW = w.roundToInt().coerceIn(160, 520)
-            val bmpH = h.roundToInt().coerceIn(160, 580)
+            // Scale BOTH dimensions together so bmpW/bmpH ALWAYS matches aspect (zero internal letterbox!)
+            var h = sqrt(MAX_WIDGET_BITMAP_PIXELS / aspect)
+            var w = h * aspect
+            val maxW = 520f
+            val maxH = 580f
+            if (w > maxW) {
+                val k = maxW / w
+                w *= k
+                h *= k
+            }
+            if (h > maxH) {
+                val k = maxH / h
+                w *= k
+                h *= k
+            }
+            val bmpW = w.roundToInt().coerceAtLeast(120)
+            val bmpH = h.roundToInt().coerceAtLeast(120)
             return bmpW to bmpH
         }
 
@@ -147,7 +160,60 @@ class BrickWidgetProvider : AppWidgetProvider() {
                 if (isLand) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
                 260
             ).toFloat().coerceAtLeast(96f)
-            return wDp to hDp
+            // Conservative 6dp inset on fallback metrics so widget_shell_stage never clips on launcher padding
+            return (wDp - 6f).coerceAtLeast(88f) to (hDp - 6f).coerceAtLeast(88f)
+        }
+
+        /**
+         * Computes non-overlapping, accurately centered button hitboxes (left, top, width, height) in
+         * widget_shell_stage dp coordinates so neighboring shell buttons (e.g. Tamagotchi A/B/C) never
+         * drift off their drawn icons or steal clicks from each other.
+         */
+        internal fun computeStageButtonHitboxes(
+            buttons: List<FaceplateButtonBounds>,
+            stageW: Float,
+            stageH: Float,
+            svgScale: Float
+        ): List<FloatArray> {
+            val centersX = FloatArray(buttons.size)
+            val centersY = FloatArray(buttons.size)
+            val rawWs = FloatArray(buttons.size)
+            val rawHs = FloatArray(buttons.size)
+            for (i in buttons.indices) {
+                val b = buttons[i].bounds
+                rawWs[i] = (b.width() * svgScale).coerceAtLeast(6f)
+                rawHs[i] = (b.height() * svgScale).coerceAtLeast(6f)
+                centersX[i] = (b.left + b.right) * 0.5f * svgScale
+                centersY[i] = (b.top + b.bottom) * 0.5f * svgScale
+            }
+
+            val minTapDp = 28f
+            val result = ArrayList<FloatArray>(buttons.size)
+            for (i in buttons.indices) {
+                var maxAllowedW = stageW
+                var maxAllowedH = stageH
+                for (j in buttons.indices) {
+                    if (i == j) continue
+                    val dx = kotlin.math.abs(centersX[i] - centersX[j])
+                    val dy = kotlin.math.abs(centersY[i] - centersY[j])
+                    // Same horizontal band -> prevent X overlap across the midpoint
+                    if (dy < max(rawHs[i], rawHs[j]) * 1.4f && dx > 1f) {
+                        maxAllowedW = kotlin.math.min(maxAllowedW, dx * 0.94f)
+                    }
+                    // Same vertical column -> prevent Y overlap across the midpoint
+                    if (dx < max(rawWs[i], rawWs[j]) * 1.4f && dy > 1f) {
+                        maxAllowedH = kotlin.math.min(maxAllowedH, dy * 0.94f)
+                    }
+                }
+                val desiredW = max(rawWs[i] * 1.18f, minTapDp)
+                val desiredH = max(rawHs[i] * 1.18f, minTapDp)
+                val hitW = desiredW.coerceAtMost(max(rawWs[i], maxAllowedW)).coerceAtMost(stageW)
+                val hitH = desiredH.coerceAtMost(max(rawHs[i], maxAllowedH)).coerceAtMost(stageH)
+                val leftDp = (centersX[i] - hitW * 0.5f).coerceIn(0f, (stageW - hitW).coerceAtLeast(0f))
+                val topDp = (centersY[i] - hitH * 0.5f).coerceIn(0f, (stageH - hitH).coerceAtLeast(0f))
+                result.add(floatArrayOf(leftDp, topDp, hitW, hitH))
+            }
+            return result
         }
 
         private fun buildFramelessRemoteViews(
@@ -162,17 +228,25 @@ class BrickWidgetProvider : AppWidgetProvider() {
             val views = RemoteViews(context.packageName, R.layout.widget_brick_frameless)
             views.setImageViewBitmap(R.id.widget_device_image, bmp)
 
-            val safeW = wDp.coerceAtLeast(96f)
-            val safeH = hDp.coerceAtLeast(96f)
-            val (svgLeft, svgTop, svgScale) = scene.computeDeviceFitTransform(safeW, safeH)
+            val safeW = wDp.coerceAtLeast(88f)
+            val safeH = hDp.coerceAtLeast(88f)
+            val (_, _, svgScale) = scene.computeDeviceFitTransform(safeW, safeH)
+            val stageW = (scene.viewBoxWidth * svgScale).coerceIn(48f, safeW)
+            val stageH = (scene.viewBoxHeight * svgScale).coerceIn(48f, safeH)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Lock widget_shell_stage to exact SVG aspect dimensions (centered inside launcher cell).
+                // Because widget_device_image AND every button hitbox live inside widget_shell_stage,
+                // their coordinate spaces are 100% locked together even if the launcher adds padding!
+                views.setViewLayoutWidth(R.id.widget_shell_stage, stageW, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.widget_shell_stage, stageH, TypedValue.COMPLEX_UNIT_DIP)
+
                 // Direct LCD screen tap target opens MainActivity straight into this handheld
                 val lcd = scene.lcdDisplayBounds
-                val lcdL = (svgLeft + lcd.left * svgScale).coerceIn(0f, safeW - 12f)
-                val lcdT = (svgTop + lcd.top * svgScale).coerceIn(0f, safeH - 12f)
-                val lcdW = (lcd.width() * svgScale).coerceIn(24f, safeW - lcdL)
-                val lcdH = (lcd.height() * svgScale).coerceIn(24f, safeH - lcdT)
+                val lcdL = (lcd.left * svgScale).coerceIn(0f, (stageW - 12f).coerceAtLeast(0f))
+                val lcdT = (lcd.top * svgScale).coerceIn(0f, (stageH - 12f).coerceAtLeast(0f))
+                val lcdW = (lcd.width() * svgScale).coerceIn(20f, (stageW - lcdL).coerceAtLeast(20f))
+                val lcdH = (lcd.height() * svgScale).coerceIn(20f, (stageH - lcdT).coerceAtLeast(20f))
 
                 views.setViewVisibility(R.id.svg_lcd_hit, View.VISIBLE)
                 views.setViewLayoutMargin(R.id.svg_lcd_hit, RemoteViews.MARGIN_LEFT, lcdL, TypedValue.COMPLEX_UNIT_DIP)
@@ -185,28 +259,18 @@ class BrickWidgetProvider : AppWidgetProvider() {
                 // using reliable BroadcastReceiver PendingIntents (NEVER getForegroundService!)
                 val buttons = filterInteractiveShellButtons(scene.buttonBounds, scene.viewBoxWidth, scene.viewBoxHeight)
                     .take(SVG_BTN_HIT_IDS.size)
-                val minTapDp = 30f
+                val hitboxes = computeStageButtonHitboxes(buttons, stageW, stageH, svgScale)
+
                 for (i in SVG_BTN_HIT_IDS.indices) {
                     val hitId = SVG_BTN_HIT_IDS[i]
                     val btn = buttons.getOrNull(i)
-                    if (btn != null) {
-                        val rawL = svgLeft + btn.bounds.left * svgScale
-                        val rawT = svgTop + btn.bounds.top * svgScale
-                        val rawW = btn.bounds.width() * svgScale
-                        val rawH = btn.bounds.height() * svgScale
-                        val cx = rawL + rawW * 0.5f
-                        val cy = rawT + rawH * 0.5f
-
-                        val hitW = max(rawW * 1.22f, minTapDp).coerceAtMost(safeW)
-                        val hitH = max(rawH * 1.22f, minTapDp).coerceAtMost(safeH)
-                        val leftDp = (cx - hitW * 0.5f).coerceIn(0f, (safeW - hitW).coerceAtLeast(0f))
-                        val topDp = (cy - hitH * 0.5f).coerceIn(0f, (safeH - hitH).coerceAtLeast(0f))
-
+                    val rect = hitboxes.getOrNull(i)
+                    if (btn != null && rect != null) {
                         views.setViewVisibility(hitId, View.VISIBLE)
-                        views.setViewLayoutMargin(hitId, RemoteViews.MARGIN_LEFT, leftDp, TypedValue.COMPLEX_UNIT_DIP)
-                        views.setViewLayoutMargin(hitId, RemoteViews.MARGIN_TOP, topDp, TypedValue.COMPLEX_UNIT_DIP)
-                        views.setViewLayoutWidth(hitId, hitW, TypedValue.COMPLEX_UNIT_DIP)
-                        views.setViewLayoutHeight(hitId, hitH, TypedValue.COMPLEX_UNIT_DIP)
+                        views.setViewLayoutMargin(hitId, RemoteViews.MARGIN_LEFT, rect[0], TypedValue.COMPLEX_UNIT_DIP)
+                        views.setViewLayoutMargin(hitId, RemoteViews.MARGIN_TOP, rect[1], TypedValue.COMPLEX_UNIT_DIP)
+                        views.setViewLayoutWidth(hitId, rect[2], TypedValue.COMPLEX_UNIT_DIP)
+                        views.setViewLayoutHeight(hitId, rect[3], TypedValue.COMPLEX_UNIT_DIP)
                         views.setContentDescription(hitId, ControlDefaults.friendlyLabel(btn.buttonId))
 
                         val btnIntent = Intent(context, BrickWidgetProvider::class.java).apply {
@@ -245,7 +309,8 @@ class BrickWidgetProvider : AppWidgetProvider() {
             pressButtonId: String?,
             forceStep: Boolean,
             scene: BrickSvgScene? = null,
-            vramOverride: ByteArray? = null
+            vramOverride: ByteArray? = null,
+            optionsOverride: Bundle? = null
         ) {
             val settingsStore = SettingsStore(context)
             val prefs = runCatching { settingsStore.stateFlow.first() }.getOrNull() ?: return
@@ -327,7 +392,7 @@ class BrickWidgetProvider : AppWidgetProvider() {
                 )
 
                 if (frameless) {
-                    val opts = appWidgetManager.getAppWidgetOptions(appWidgetId)
+                    val opts = optionsOverride ?: appWidgetManager.getAppWidgetOptions(appWidgetId)
                     val (wDp, hDp) = resolveCurrentWidgetSizeDp(context, opts)
                     val rv = buildFramelessRemoteViews(
                         context = context,
@@ -448,7 +513,14 @@ class BrickWidgetProvider : AppWidgetProvider() {
         val appCtx = context.applicationContext
         scope.launch {
             try {
-                renderAndPushWidget(appCtx, appWidgetManager, appWidgetId, pressButtonId = null, forceStep = false)
+                renderAndPushWidget(
+                    context = appCtx,
+                    appWidgetManager = appWidgetManager,
+                    appWidgetId = appWidgetId,
+                    pressButtonId = null,
+                    forceStep = false,
+                    optionsOverride = newOptions
+                )
             } finally {
                 pendingResult.finish()
             }

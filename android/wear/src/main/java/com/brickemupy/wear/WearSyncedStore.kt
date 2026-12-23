@@ -37,6 +37,30 @@ data class WearPreparedGame(
     val initialStateBytes: ByteArray?
 )
 
+data class WearRemoteGameEntry(
+    val id: String,
+    val displayName: String,
+    val core: String
+)
+
+/**
+ * Lock-free in-memory cache of the newest live VRAM frame per handheld so BrickLcdComplicationService
+ * ALWAYS renders the freshest frame immediately without waiting on flash I/O or losing throttled frames.
+ */
+object WearLiveVramCache {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    private val frameSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun put(gameId: String, vram: ByteArray): Long {
+        map[gameId] = vram.copyOf()
+        return frameSeq.incrementAndGet()
+    }
+
+    fun get(gameId: String): ByteArray? = map[gameId]?.copyOf()
+
+    fun nextFrameSeq(): Long = frameSeq.incrementAndGet()
+}
+
 object WearSyncBus {
     private val _bundleReceived = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val bundleReceived: SharedFlow<String> = _bundleReceived.asSharedFlow()
@@ -44,12 +68,19 @@ object WearSyncBus {
     private val _liveVramReceived = MutableSharedFlow<ByteArray>(extraBufferCapacity = 8)
     val liveVramReceived: SharedFlow<ByteArray> = _liveVramReceived.asSharedFlow()
 
+    private val _catalogUpdated = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    val catalogUpdated: SharedFlow<Unit> = _catalogUpdated.asSharedFlow()
+
     fun notifyBundleReceived(gameId: String) {
         _bundleReceived.tryEmit(gameId)
     }
 
     fun notifyLiveVram(vram: ByteArray) {
         _liveVramReceived.tryEmit(vram)
+    }
+
+    fun notifyCatalogUpdated() {
+        _catalogUpdated.tryEmit(Unit)
     }
 }
 
@@ -174,6 +205,7 @@ class WearSyncedStore(private val context: Context) {
     }
 
     fun saveLastVram(gameId: String, vram: ByteArray) {
+        WearLiveVramCache.put(gameId, vram)
         runCatching {
             val dir = File(context.filesDir, "vram_cache").apply { mkdirs() }
             File(dir, "${safeId(gameId)}.vram").writeBytes(vram)
@@ -181,10 +213,27 @@ class WearSyncedStore(private val context: Context) {
     }
 
     fun loadLastVram(gameId: String): ByteArray? {
+        WearLiveVramCache.get(gameId)?.let { return it }
         return runCatching {
             val f = File(File(context.filesDir, "vram_cache"), "${safeId(gameId)}.vram")
-            if (f.exists()) f.readBytes() else null
+            if (f.exists()) f.readBytes().also { WearLiveVramCache.put(gameId, it) } else null
         }.getOrNull()
+    }
+
+    fun saveRemoteCatalog(payloadUtf8: String) {
+        prefs.edit().putString("phone_playable_catalog", payloadUtf8).apply()
+    }
+
+    fun loadRemoteCatalog(): List<WearRemoteGameEntry> {
+        val raw = prefs.getString("phone_playable_catalog", null) ?: return emptyList()
+        return raw.lineSequence()
+            .mapNotNull { line ->
+                val parts = line.split('|')
+                if (parts.size >= 3 && parts[0].isNotBlank()) {
+                    WearRemoteGameEntry(id = parts[0], displayName = parts[1], core = parts[2])
+                } else null
+            }
+            .toList()
     }
 
     var fullScreenLcdMode: Boolean
@@ -243,6 +292,8 @@ class WearSyncedStore(private val context: Context) {
 
     /**
      * Unpacks a sync ZIP received from the paired phone over Wearable ChannelClient.
+     * In Standalone mode, state syncing is disabled so existing local state.bin / eeprom.bin files
+     * are preserved intact and the active standalone handheld is not hijacked.
      */
     fun unpackSyncedBundle(zipBytes: ByteArray): String? {
         val entries = mutableMapOf<String, ByteArray>()
@@ -260,9 +311,14 @@ class WearSyncedStore(private val context: Context) {
         val manifestObj = json.parseToJsonElement(manifestBytes.toString(Charsets.UTF_8)).jsonObject
         val id = manifestObj["id"]?.jsonPrimitive?.content ?: return null
 
+        val isStandalone = !liveMirrorMode
         val dir = File(syncedRoot, safeId(id)).apply { mkdirs() }
+        val existingState = File(dir, "state.bin").exists()
+        val existingEeprom = File(dir, "eeprom.bin").exists()
         for ((name, data) in entries) {
             if (name.contains("..") || name.contains('/')) continue
+            if (isStandalone && name == "state.bin" && existingState) continue
+            if (isStandalone && name == "eeprom.bin" && existingEeprom) continue
             File(dir, name).writeBytes(data)
         }
 
@@ -278,7 +334,9 @@ class WearSyncedStore(private val context: Context) {
         manifestObj["phoneNetworkHost"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { host ->
             lastPhoneNetworkHost = host
         }
-        activeGameId = id
+        if (liveMirrorMode || activeGameId == null) {
+            activeGameId = id
+        }
         return id
     }
 

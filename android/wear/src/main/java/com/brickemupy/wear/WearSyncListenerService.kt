@@ -1,5 +1,6 @@
 package com.brickemupy.wear
 
+import android.os.SystemClock
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
@@ -9,10 +10,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Background WearableListenerService on Wear OS that receives:
  *  - ROM + SVG + live CPU/EEPROM state ZIP bundles pushed from the paired phone over ChannelClient
+ *  - Playable phone catalog updates for Mirror Mode device switching
  *  - Real-time 256-byte live VRAM frames pushed from the phone during Live Mirror Mode & Watch Face Sync
  */
 class WearSyncListenerService : WearableListenerService() {
@@ -30,13 +33,14 @@ class WearSyncListenerService : WearableListenerService() {
         const val PATH_WATCHFACE_CMD = "/brickemupy/watchface/cmd"
         const val PATH_WATCHFACE_TICK = "/brickemupy/watchface/tick"
         const val PATH_WATCHFACE_SUB = "/brickemupy/watchface/sub"
+        const val PATH_MIRROR_SWITCH_GAME = "/brickemupy/mirror/switch_game"
+        const val PATH_PLAYABLE_CATALOG = "/brickemupy/sync/catalog"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lastDiskSaveMs = AtomicLong(0L)
     @Volatile
-    private var lastComplicationRefreshMs = 0L
-    @Volatile
-    private var lastSavedVram: ByteArray? = null
+    private var lastRenderedVram: ByteArray? = null
 
     override fun onChannelOpened(channel: ChannelClient.Channel) {
         if (channel.path != PATH_SYNC_BUNDLE) return
@@ -49,29 +53,55 @@ class WearSyncListenerService : WearableListenerService() {
                 val store = WearSyncedStore(applicationContext)
                 val syncedId = store.unpackSyncedBundle(zipBytes)
                 if (syncedId != null) {
+                    WearSceneCache.invalidate(syncedId)
                     WearSyncBus.notifyBundleReceived(syncedId)
-                    BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                    if (store.liveMirrorMode) {
+                        BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                    }
                 }
             }
         }
     }
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
-        if (messageEvent.path == PATH_LIVE_VRAM && messageEvent.data.isNotEmpty()) {
-            val copy = messageEvent.data.copyOf()
-            WearSyncBus.notifyLiveVram(copy)
-            WatchFaceLiveUpdater.notifyFreshVramArrived()
+        when (messageEvent.path) {
+            PATH_PLAYABLE_CATALOG -> {
+                if (messageEvent.data.isNotEmpty()) {
+                    val text = messageEvent.data.toString(Charsets.UTF_8)
+                    WearSyncedStore(applicationContext).saveRemoteCatalog(text)
+                    WearSyncBus.notifyCatalogUpdated()
+                }
+            }
+            PATH_LIVE_VRAM -> {
+                if (messageEvent.data.isEmpty()) return
+                val store = WearSyncedStore(applicationContext)
+                // In Standalone mode, phone state/VRAM syncing is completely disabled!
+                if (!store.liveMirrorMode) return
 
-            val prev = lastSavedVram
-            val changed = prev == null || !prev.contentEquals(copy)
-            val now = android.os.SystemClock.uptimeMillis()
-            if (changed && (now - lastComplicationRefreshMs > 550L)) {
-                lastComplicationRefreshMs = now
-                lastSavedVram = copy
-                scope.launch {
-                    val store = WearSyncedStore(applicationContext)
-                    store.activeGameId?.let { id -> store.saveLastVram(id, copy) }
-                    BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                val copy = messageEvent.data.copyOf()
+                WearSyncBus.notifyLiveVram(copy)
+                WatchFaceLiveUpdater.notifyFreshVramArrived()
+
+                val activeId = store.activeGameId
+                if (activeId != null) {
+                    // ALWAYS update lock-free in-memory cache immediately — NEVER drop a frame!
+                    WearLiveVramCache.put(activeId, copy)
+                }
+
+                val prev = lastRenderedVram
+                val changed = prev == null || !prev.contentEquals(copy)
+                if (changed) {
+                    lastRenderedVram = copy
+                    // Coalesced with trailing-edge guarantee so rapid/post-tap frames NEVER get dropped!
+                    BrickComplicationRefresher.requestLcdRefreshCoalesced(applicationContext)
+                }
+
+                val now = SystemClock.uptimeMillis()
+                if (activeId != null && (now - lastDiskSaveMs.get() >= 1500L)) {
+                    lastDiskSaveMs.set(now)
+                    scope.launch {
+                        store.saveLastVram(activeId, copy)
+                    }
                 }
             }
         }

@@ -163,8 +163,13 @@ class GameRepository(private val context: Context) {
             }
 
         results.sortedWith(
-            compareByDescending<BrickGameEntry> { it.isImported }
-                .thenByDescending { it.isPlayable }
+            compareBy<BrickGameEntry> { GameNameFormatter.categoryPriority(it.category) }
+                .thenBy { it.releaseOrder }
+                .thenByDescending {
+                    if (it.category == com.brickemupy.android.model.GameCategory.TAMAGOTCHI ||
+                        it.category == com.brickemupy.android.model.GameCategory.DIGIMON
+                    ) true else it.isPlayable
+                }
                 .thenBy { it.displayName.lowercase() }
         )
     }
@@ -215,6 +220,8 @@ class GameRepository(private val context: Context) {
         val svgOutputs = root["peripherals"]?.jsonObject
             ?.get("svg_output")?.jsonObject?.keys?.toList() ?: emptyList()
 
+        val (releaseOrder, releaseYear) = GameNameFormatter.releaseInfo(fileName)
+
         return BrickGameEntry(
             id = id,
             fileName = fileName,
@@ -233,7 +240,9 @@ class GameRepository(private val context: Context) {
             buttons = buttons,
             displayDefaults = displayDefaults,
             svgOutputElements = svgOutputs,
-            rawConfigJson = root
+            rawConfigJson = root,
+            releaseOrder = releaseOrder,
+            releaseYear = releaseYear
         )
     }
 
