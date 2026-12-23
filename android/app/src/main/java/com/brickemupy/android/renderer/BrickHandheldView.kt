@@ -108,6 +108,12 @@ class BrickHandheldView(context: Context) : View(context) {
     private val expandedHitRect = RectF()
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val colorPixelPaint = Paint().apply {
+        isAntiAlias = false
+        isFilterBitmap = false
+    }
+    private val colorBitmapLock = Any()
+    private var colorFrameBitmap: android.graphics.Bitmap? = null
     private val lcdBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val lcdBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -148,13 +154,39 @@ class BrickHandheldView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun updateVram(vram: ByteArray) {
+    fun updateVram(vram: ByteArray, instant: Boolean = false) {
         val currentScene = scene ?: return
-        val blur = if (lowPowerWatchMode) min(lcdStyle.motionBlur, 0.20f) else lcdStyle.motionBlur
+        val blur = when {
+            instant -> 0f
+            lowPowerWatchMode -> min(lcdStyle.motionBlur, 0.20f)
+            else -> lcdStyle.motionBlur
+        }
         val changed = currentScene.updateVramOpacities(vram, blur)
-        if (changed) {
+        if (changed || instant) {
             postInvalidateOnAnimation()
         }
+    }
+
+    fun updateColorFrame(pixelsArgb: IntArray, frameWidth: Int, frameHeight: Int) {
+        if (frameWidth <= 0 || frameHeight <= 0 || pixelsArgb.size < frameWidth * frameHeight) return
+        synchronized(colorBitmapLock) {
+            var bmp = colorFrameBitmap
+            if (bmp == null || bmp.isRecycled || bmp.width != frameWidth || bmp.height != frameHeight) {
+                bmp?.recycle()
+                bmp = android.graphics.Bitmap.createBitmap(frameWidth, frameHeight, android.graphics.Bitmap.Config.ARGB_8888)
+                colorFrameBitmap = bmp
+            }
+            bmp.setPixels(pixelsArgb, 0, frameWidth, 0, 0, frameWidth, frameHeight)
+        }
+        postInvalidateOnAnimation()
+    }
+
+    fun clearColorFrame() {
+        synchronized(colorBitmapLock) {
+            colorFrameBitmap?.recycle()
+            colorFrameBitmap = null
+        }
+        postInvalidateOnAnimation()
     }
 
     fun updateSvgOutput(elementId: String, visible: Boolean) {
@@ -295,46 +327,59 @@ class BrickHandheldView(context: Context) : View(context) {
             }
         }
 
-        // 2. Cached static Ghost Segments layer cropped to lcdDisplayBounds (crisp on both Phone & Wear OS!)
-        val ghostAlpha = (style.ghostOpacity * 255f).roundToInt().coerceIn(0, 120)
-        if (ghostAlpha > 0) {
-            val ghostTargetW = if (fullScreenLcdMode) {
-                width.coerceIn(360, 1024)
+        // 1b. Native 128x128 RGB Color Tamagotchi framebuffer (S1C33 tamaemu)
+        val drawnColorFrame = synchronized(colorBitmapLock) {
+            val cbmp = colorFrameBitmap
+            if (cbmp != null && !cbmp.isRecycled) {
+                canvas.drawBitmap(cbmp, null, s.lcdDisplayBounds, colorPixelPaint)
+                true
             } else {
-                bmpTargetWidth.coerceIn(360, 1024)
-            }
-            val ghostBmp = s.getGhostBitmap(ghostTargetW, ghostColor, ghostAlpha)
-            if (ghostBmp != null && !ghostBmp.isRecycled) {
-                canvas.drawBitmap(ghostBmp, null, s.lcdDisplayBounds, bitmapPaint)
+                false
             }
         }
 
-        // 3. LCD Drop Shadow pass (behind active segments; skipped in low-power watch mode for max FPS)
-        val shadowOffset = if (!lowPowerWatchMode && style.shadowEnabled) style.shadowOffset else 0f
-        if (shadowOffset > 0.05f && style.shadowOpacity > 0.005f) {
-            canvas.save()
-            canvas.translate(shadowOffset, shadowOffset)
+        if (!drawnColorFrame) {
+            // 2. Cached static Ghost Segments layer cropped to lcdDisplayBounds (crisp on both Phone & Wear OS!)
+            val ghostAlpha = (style.ghostOpacity * 255f).roundToInt().coerceIn(0, 120)
+            if (ghostAlpha > 0) {
+                val ghostTargetW = if (fullScreenLcdMode) {
+                    width.coerceIn(360, 1024)
+                } else {
+                    bmpTargetWidth.coerceIn(360, 1024)
+                }
+                val ghostBmp = s.getGhostBitmap(ghostTargetW, ghostColor, ghostAlpha)
+                if (ghostBmp != null && !ghostBmp.isRecycled) {
+                    canvas.drawBitmap(ghostBmp, null, s.lcdDisplayBounds, bitmapPaint)
+                }
+            }
+
+            // 3. LCD Drop Shadow pass (behind active segments; skipped in low-power watch mode for max FPS)
+            val shadowOffset = if (!lowPowerWatchMode && style.shadowEnabled) style.shadowOffset else 0f
+            if (shadowOffset > 0.05f && style.shadowOpacity > 0.005f) {
+                canvas.save()
+                canvas.translate(shadowOffset, shadowOffset)
+                for (seg in s.segments) {
+                    val o = seg.currentOpacity
+                    if (o <= 0.01f) continue
+                    val smooth = o * o * (3f - 2f * o)
+                    val alpha = (smooth * style.shadowOpacity * 255f).roundToInt().coerceIn(0, 255)
+                    if (alpha <= 0) continue
+                    drawSegmentPrimitives(canvas, seg, shadowColor, alpha)
+                }
+                canvas.restore()
+            }
+
+            // 4. Active LCD Segments only (skipping all inactive segments!)
+            val contrast = style.pixelContrast.coerceIn(0.4f, 1.0f)
             for (seg in s.segments) {
                 val o = seg.currentOpacity
-                if (o <= 0.01f) continue
+                if (o <= 0.004f) continue
                 val smooth = o * o * (3f - 2f * o)
-                val alpha = (smooth * style.shadowOpacity * 255f).roundToInt().coerceIn(0, 255)
-                if (alpha <= 0) continue
-                drawSegmentPrimitives(canvas, seg, shadowColor, alpha)
-            }
-            canvas.restore()
-        }
-
-        // 4. Active LCD Segments only (skipping all inactive segments!)
-        val contrast = style.pixelContrast.coerceIn(0.4f, 1.0f)
-        for (seg in s.segments) {
-            val o = seg.currentOpacity
-            if (o <= 0.004f) continue
-            val smooth = o * o * (3f - 2f * o)
-            if (smooth > 0.004f) {
-                val aAlpha = (smooth * contrast * 255f).roundToInt().coerceIn(0, 255)
-                if (aAlpha > 0) {
-                    drawSegmentPrimitives(canvas, seg, activeColor, aAlpha)
+                if (smooth > 0.004f) {
+                    val aAlpha = (smooth * contrast * 255f).roundToInt().coerceIn(0, 255)
+                    if (aAlpha > 0) {
+                        drawSegmentPrimitives(canvas, seg, activeColor, aAlpha)
+                    }
                 }
             }
         }

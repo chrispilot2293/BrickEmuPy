@@ -28,7 +28,8 @@ class WatchNetworkMirrorClient(
     private val onAudioReset: () -> Unit,
     private val onBundle: (ByteArray) -> Unit,
     private val onDisconnected: () -> Unit,
-    private val onCatalog: (ByteArray) -> Unit = {}
+    private val onCatalog: (ByteArray) -> Unit = {},
+    private val onColorFrame: (ByteArray) -> Unit = {}
 ) {
     companion object {
         const val DEFAULT_PORT = 47823
@@ -38,6 +39,7 @@ class WatchNetworkMirrorClient(
         const val TYPE_AUDIO_RESET: Byte = 0x03
         const val TYPE_BUNDLE: Byte = 0x04
         const val TYPE_CATALOG: Byte = 0x05
+        const val TYPE_COLOR_FRAME: Byte = 0x06
         const val TYPE_INPUT: Byte = 0x10
         const val TYPE_PING: Byte = 0x7F
         const val TYPE_PONG: Byte = 0x7E
@@ -168,6 +170,7 @@ class WatchNetworkMirrorClient(
                         TYPE_AUDIO_RESET -> onAudioReset()
                         TYPE_BUNDLE -> if (payload.isNotEmpty()) onBundle(payload)
                         TYPE_CATALOG -> if (payload.isNotEmpty()) onCatalog(payload)
+                        TYPE_COLOR_FRAME -> if (payload.isNotEmpty()) onColorFrame(payload)
                         TYPE_PONG -> { /* keepalive ok */ }
                     }
                 }

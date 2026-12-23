@@ -1,0 +1,268 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" width="400" height="500">
+  <defs>
+    
+    <radialGradient id="shellGrad" cx="38%" cy="26%" r="74%" fx="34%" fy="22%">
+      <stop offset="0%" stop-color="#c4f2ec" />
+      <stop offset="50%" stop-color="#96ded6" />
+      <stop offset="85%" stop-color="#76c7be" />
+      <stop offset="100%" stop-color="#5db0a7" />
+    </radialGradient>
+
+    
+    <linearGradient id="acrylicRingGrad" x1="15%" y1="5%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72" />
+      <stop offset="30%" stop-color="#d8faf6" stop-opacity="0.25" />
+      <stop offset="70%" stop-color="#8ad9d0" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.5" />
+    </linearGradient>
+
+    
+    <radialGradient id="faceplateGrad" cx="48%" cy="40%" r="60%">
+      <stop offset="0%" stop-color="#9ee8df" />
+      <stop offset="55%" stop-color="#7cd4ca" />
+      <stop offset="90%" stop-color="#60bdb3" />
+      <stop offset="100%" stop-color="#4ea89e" />
+    </radialGradient>
+
+    
+    <linearGradient id="heartFacetBright" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d8fff9" />
+      <stop offset="100%" stop-color="#8de3d6" />
+    </linearGradient>
+
+    <linearGradient id="heartFacetLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#b5f5eb" />
+      <stop offset="100%" stop-color="#6ecfc0" />
+    </linearGradient>
+
+    <linearGradient id="heartFacetMid" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#7cd6c8" />
+      <stop offset="100%" stop-color="#4fb5a5" />
+    </linearGradient>
+
+    <linearGradient id="heartFacetDark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#58bfb0" />
+      <stop offset="100%" stop-color="#3c9c8e" />
+    </linearGradient>
+
+    <linearGradient id="heartCreaseGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#359486" />
+      <stop offset="100%" stop-color="#5cc2b3" />
+    </linearGradient>
+
+    
+    <linearGradient id="gemIridescent1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="30%" stop-color="#d8f3ff" />
+      <stop offset="60%" stop-color="#f2d9ff" />
+      <stop offset="85%" stop-color="#fff4cc" />
+      <stop offset="100%" stop-color="#9ec7d6" />
+    </linearGradient>
+
+    <linearGradient id="gemIridescent2" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="35%" stop-color="#e6dcff" />
+      <stop offset="70%" stop-color="#c4f2eb" />
+      <stop offset="100%" stop-color="#87b2bf" />
+    </linearGradient>
+
+    
+    <linearGradient id="bezelGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d2f7f3" />
+      <stop offset="50%" stop-color="#8ad9d0" />
+      <stop offset="100%" stop-color="#55aba1" />
+    </linearGradient>
+
+    
+    <linearGradient id="screenOffGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4e5256" />
+      <stop offset="50%" stop-color="#414549" />
+      <stop offset="100%" stop-color="#35383c" />
+    </linearGradient>
+
+    
+    <radialGradient id="wellGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="65%" stop-color="#5ca8a0" />
+      <stop offset="100%" stop-color="#3e827a" />
+    </radialGradient>
+
+    
+    <radialGradient id="buttonGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="65%" stop-color="#e4f2f4" />
+      <stop offset="100%" stop-color="#bfd7db" />
+    </radialGradient>
+
+    
+    <clipPath id="faceplateClip">
+      <path d="M 200,60
+           C 276,60 342,154 342,268
+           C 342,372 280,436 200,436
+           C 120,436 58,372 58,268
+           C 58,154 124,60 200,60 Z" />
+    </clipPath>
+
+    
+    <g id="gemRound">
+      <circle cx="0" cy="0" r="6" fill="url(#gemIridescent1)" stroke="#8eb8c2" stroke-width="0.7" />
+      <polygon points="0,-5 4.2,-1.5 2.6,4 -2.6,4 -4.2,-1.5" fill="#ffffff" fill-opacity="0.55" />
+      <circle cx="-1.8" cy="-1.8" r="1.5" fill="#ffffff" fill-opacity="0.9" />
+    </g>
+
+    <g id="gemDiamond">
+      <polygon points="0,-13 9,-3 6,11 -6,11 -9,-3" fill="url(#gemIridescent1)" stroke="#86b0ba" stroke-width="0.8" stroke-linejoin="round" />
+      <polygon points="0,-13 9,-3 0,0" fill="#ffffff" fill-opacity="0.65" />
+      <polygon points="0,-13 -9,-3 0,0" fill="#d9f2ff" fill-opacity="0.5" />
+      <polygon points="9,-3 6,11 0,0" fill="#e6ccff" fill-opacity="0.45" />
+      <polygon points="-9,-3 -6,11 0,0" fill="#b8e6e0" fill-opacity="0.4" />
+      <polygon points="0,-7 4,-1 2.5,5 -2.5,5 -4,-1" fill="#ffffff" fill-opacity="0.55" />
+    </g>
+
+    <g id="gemHex">
+      <polygon points="0,-14 12,-7 12,7 0,14 -12,7 -12,-7" fill="url(#gemIridescent2)" stroke="#86b0ba" stroke-width="0.8" stroke-linejoin="round" />
+      <polygon points="0,-14 12,-7 0,0" fill="#ffffff" fill-opacity="0.7" />
+      <polygon points="-12,-7 0,-14 0,0" fill="#d6f5ff" fill-opacity="0.5" />
+      <polygon points="12,-7 12,7 0,0" fill="#f0d9ff" fill-opacity="0.45" />
+      <polygon points="-12,7 0,14 0,0" fill="#b0d9d4" fill-opacity="0.4" />
+      <polygon points="0,-8 7,-4 7,4 0,8 -7,4 -7,-4" fill="#ffffff" fill-opacity="0.5" />
+    </g>
+
+    
+    
+
+    
+    
+
+    
+    
+  </defs>
+
+  
+  <g>
+    <path d="M 200,32
+         C 292,32 374,142 374,274
+         C 374,394 298,468 200,468
+         C 102,468 26,394 26,274
+         C 26,142 108,32 200,32 Z" fill="url(#shellGrad)" stroke="#6ab8af" stroke-width="1.5" />
+
+    
+    <path d="M 200,42
+         C 284,42 362,148 362,272
+         C 362,386 292,456 200,456
+         C 108,456 38,386 38,272
+         C 38,148 116,42 200,42 Z" fill="none" stroke="url(#acrylicRingGrad)" stroke-width="10" />
+    <path d="M 200,48
+         C 280,48 354,152 354,270
+         C 354,380 286,448 200,448
+         C 114,448 46,380 46,270
+         C 46,152 120,48 200,48 Z" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.5" />
+  </g>
+
+  
+  <path d="M 154,43 Q 200,26 246,43 Q 248,54 238,54 Q 200,42 162,54 Q 152,54 154,43 Z" fill="#1f1416" stroke="#6ab8af" stroke-width="1.2" />
+  <path d="M 164,43 Q 200,32 236,43" fill="none" stroke="#614e52" stroke-width="1.5" stroke-opacity="0.6" />
+
+  
+  <path d="M 200,60
+       C 276,60 342,154 342,268
+       C 342,372 280,436 200,436
+       C 120,436 58,372 58,268
+       C 58,154 124,60 200,60 Z" fill="url(#faceplateGrad)" stroke="#59b0a6" stroke-width="1.4" />
+
+  
+  <g clip-path="url(#faceplateClip)">
+    
+    <use href="#gemRound" transform="translate(115, 118) scale(0.9)" />
+    <use href="#gemRound" transform="translate(102, 134) scale(1.1)" />
+    <use href="#gemDiamond" transform="translate(96, 168) rotate(18) scale(1.25)" />
+    <use href="#gemRound" transform="translate(76, 198) scale(0.95)" />
+    <use href="#gemRound" transform="translate(102, 202) scale(1.1)" />
+    <use href="#gemHex" transform="translate(86, 232) rotate(-12) scale(1.05)" />
+    <use href="#gemDiamond" transform="translate(76, 272) rotate(-25) scale(1.05)" />
+    <use href="#gemRound" transform="translate(98, 286) scale(0.95)" />
+    <use href="#gemRound" transform="translate(74, 298) scale(0.75)" />
+    <use href="#gemDiamond" transform="translate(94, 318) rotate(15) scale(0.98)" />
+    <use href="#gemRound" transform="translate(102, 344) scale(0.88)" />
+    <use href="#gemRound" transform="translate(92, 360) scale(0.8)" />
+    <use href="#gemRound" transform="translate(106, 372) scale(0.68)" />
+
+    
+    <use href="#gemRound" transform="translate(314, 184) scale(1.15)" />
+    <use href="#gemDiamond" transform="translate(320, 214) rotate(-22) scale(1.1)" />
+    <use href="#gemRound" transform="translate(302, 224) scale(0.8)" />
+    <use href="#gemDiamond" transform="translate(310, 244) rotate(28) scale(0.85)" />
+    <use href="#gemHex" transform="translate(308, 286) rotate(10) scale(1.28)" />
+    <use href="#gemRound" transform="translate(322, 314) scale(0.92)" />
+    <use href="#gemRound" transform="translate(296, 320) scale(0.7)" />
+    <use href="#gemDiamond" transform="translate(308, 340) rotate(-18) scale(0.95)" />
+    <use href="#gemRound" transform="translate(290, 348) scale(0.82)" />
+    <use href="#gemRound" transform="translate(296, 366) scale(1.0)" />
+    <use href="#gemDiamond" transform="translate(278, 364) rotate(24) scale(0.92)" />
+
+    
+    <use href="#gemRound" transform="translate(248, 408) scale(0.9)" />
+    <use href="#gemRound" transform="translate(232, 412) scale(0.85)" />
+    <use href="#gemRound" transform="translate(220, 424) scale(0.65)" />
+  </g>
+
+  
+  <rect x="110" y="148" width="180" height="178" rx="16" ry="16" fill="url(#bezelGrad)" stroke="#57ada3" stroke-width="1.6" />
+  <rect x="112.5" y="150.5" width="175" height="173" rx="14" ry="14" fill="none" stroke="#e2fffc" stroke-width="1.2" stroke-opacity="0.75" />
+
+  
+  <g>
+    <rect id="reflector" x="120" y="158" width="160" height="158" rx="8" ry="8" fill="url(#screenOffGrad)" stroke="#25282b" stroke-width="1.5" />
+  </g>
+  
+  <path d="M 128,159 H 272 Q 279,159 279,166 V 222 L 121,260 V 166 Q 121,159 128,159 Z" fill="#ffffff" fill-opacity="0.045" />
+
+  
+  <g stroke-linejoin="round">
+    
+    <polygon points="172,44 148,58 144,86 174,80" fill="url(#heartFacetBright)" />
+    
+    <polygon points="172,44 200,62 200,98 174,80" fill="url(#heartCreaseGrad)" />
+    
+    <polygon points="144,86 174,80 200,98 200,145" fill="url(#heartFacetLight)" />
+
+    
+    <polygon points="228,44 252,58 256,86 226,80" fill="url(#heartFacetLight)" />
+    
+    <polygon points="228,44 200,62 200,98 226,80" fill="url(#heartFacetMid)" />
+    
+    <polygon points="256,86 226,80 200,98 200,145" fill="url(#heartFacetDark)" />
+
+    
+    <g stroke="#d6fff8" stroke-opacity="0.55" stroke-width="1" fill="none">
+      <polyline points="172,44 174,80 200,98 226,80 228,44" />
+      <line x1="144" y1="86" x2="174" y2="80" />
+      <line x1="256" y1="86" x2="226" y2="80" />
+      <line x1="200" y1="62" x2="200" y2="145" stroke-opacity="0.35" />
+    </g>
+
+    
+    <polygon points="200,62 172,44 148,58 144,86 200,145 256,86 252,58 228,44" fill="none" stroke="#5bbab0" stroke-width="1.2" />
+  </g>
+
+  
+  
+  <g id="btnA" transform="translate(136, 384)">
+    <circle cx="0" cy="0" r="21" fill="url(#wellGrad)" stroke="#c7f5f0" stroke-opacity="0.6" stroke-width="1" />
+    <circle cx="0" cy="0" r="17.5" fill="url(#buttonGrad)" stroke="#9ac7c3" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-5" rx="6.5" ry="3.5" fill="#ffffff" fill-opacity="0.75" transform="rotate(-25 -4 -5)" />
+  </g>
+
+  
+  <g id="btnB" transform="translate(200, 402)">
+    <circle cx="0" cy="0" r="21" fill="url(#wellGrad)" stroke="#c7f5f0" stroke-opacity="0.6" stroke-width="1" />
+    <circle cx="0" cy="0" r="17.5" fill="url(#buttonGrad)" stroke="#9ac7c3" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-5" rx="6.5" ry="3.5" fill="#ffffff" fill-opacity="0.75" transform="rotate(-25 -4 -5)" />
+  </g>
+
+  
+  <g id="btnC" transform="translate(264, 384)">
+    <circle cx="0" cy="0" r="21" fill="url(#wellGrad)" stroke="#c7f5f0" stroke-opacity="0.6" stroke-width="1" />
+    <circle cx="0" cy="0" r="17.5" fill="url(#buttonGrad)" stroke="#9ac7c3" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-5" rx="6.5" ry="3.5" fill="#ffffff" fill-opacity="0.75" transform="rotate(-25 -4 -5)" />
+  </g>
+</svg>

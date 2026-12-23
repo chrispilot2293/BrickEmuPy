@@ -50,6 +50,9 @@ data class BrickGameEntry(
 ) {
     val isPlayable: Boolean
         get() = romPathRaw == null || hasBundledRom || hasExternalRom
+
+    val isColorTama: Boolean
+        get() = core.equals("S1C33", ignoreCase = true)
 }
 
 object GameNameFormatter {
@@ -66,7 +69,26 @@ object GameNameFormatter {
         "tamagotchiv3us" to (110 to "Feb 2006"),
         "tamagotchiv3eu" to (111 to "Feb 2006"),
         "tamagotchiuratamav160" to (112 to "Jul 2006"),
-        "tamagotchimini2017" to (113 to "Oct 2017")
+        "tamagotchipluscolor" to (113 to "Nov 2008 • Color"),
+        "tamagotchipluscolorhexagontchi" to (114 to "Jul 2009 • Color"),
+        "tamagotchiid" to (115 to "Nov 2009 • Color"),
+        "tamagotchiidmelody" to (116 to "Jul 2010 • Color"),
+        "tamagotchiidl" to (117 to "Mar 2011 • Color"),
+        "tamagotchips" to (118 to "Nov 2012 • Color"),
+        "tamagotchi4u" to (119 to "Sep 2014 • Color"),
+        "tamagotchi4uplus" to (120 to "Jul 2015 • Color"),
+        "tamagotchimini2017" to (121 to "Oct 2017")
+    )
+
+    private val prettyTitles: Map<String, String> = mapOf(
+        "tamagotchipluscolor" to "Tamagotchi Plus Color",
+        "tamagotchipluscolorhexagontchi" to "Tamagotchi Plus Color Hexagontchi",
+        "tamagotchiid" to "Tamagotchi iD",
+        "tamagotchiidmelody" to "Tamagotchi iD Melody",
+        "tamagotchiidl" to "Tamagotchi iD L",
+        "tamagotchips" to "Tamagotchi P's",
+        "tamagotchi4u" to "Tamagotchi 4U",
+        "tamagotchi4uplus" to "Tamagotchi 4U+"
     )
 
     private val digimonReleaseSchedule: Map<String, Pair<Int, String>> = mapOf(
@@ -95,6 +117,8 @@ object GameNameFormatter {
         fileName.removeSuffix(".brick").lowercase().replace(Regex("[^a-z0-9]"), "")
 
     fun formatTitle(fileName: String): String {
+        val key = normalizeKey(fileName)
+        prettyTitles[key]?.let { return it }
         val base = fileName.removeSuffix(".brick")
             .replace('_', ' ')
             .replace('&', ' ')

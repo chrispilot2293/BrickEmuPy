@@ -279,7 +279,7 @@ class WearAdbInstaller(private val context: Context) {
             }
 
             // 2. Run pm install -r on the watch
-            onProgress(AdbInstallProgress("Installing", 0.80f, "Installing BrickEmuPy Watch App (10–25 seconds)…"))
+            onProgress(AdbInstallProgress("Installing", 0.80f, "Installing Emugotchi Watch App (10–25 seconds)…"))
             val installOut = runShellCommand(
                 manager,
                 "pm install -r -g $REMOTE_APK_PATH; rc=\$?; rm -f $REMOTE_APK_PATH; echo __EXIT__:\$rc"
@@ -294,11 +294,11 @@ class WearAdbInstaller(private val context: Context) {
             }
 
             // 3. Also install the embedded Watch Face Format (WFF v2) Watch Face APK & clear stopped state
-            // so "BrickEmuPy Live" appears immediately in the Pixel Watch / Wear OS 5–6 Watch Face picker!
+            // so "Emugotchi Live" appears immediately in the Pixel Watch / Wear OS 5–6 Watch Face picker!
             val watchFaceApk = extractEmbeddedWatchFaceApk()
             var watchFaceInstalled = false
             if (watchFaceApk != null) {
-                onProgress(AdbInstallProgress("Watch Face", 0.90f, "Installing BrickEmuPy Live WFF Watch Face…"))
+                onProgress(AdbInstallProgress("Watch Face", 0.90f, "Installing Emugotchi Live WFF Watch Face…"))
                 val remoteWfPath = "/data/local/tmp/brickemupy-watchface.apk"
                 runCatching {
                     pushFileViaAdbSync(manager, watchFaceApk, remoteWfPath) {}
@@ -310,8 +310,8 @@ class WearAdbInstaller(private val context: Context) {
                 }
             }
 
-            // 4. Auto-launch BrickEmuPy on the watch!
-            onProgress(AdbInstallProgress("Launching", 0.96f, "Opening BrickEmuPy on your watch…"))
+            // 4. Auto-launch Emugotchi on the watch!
+            onProgress(AdbInstallProgress("Launching", 0.96f, "Opening Emugotchi on your watch…"))
             runCatching {
                 runShellCommand(
                     manager,
@@ -320,12 +320,12 @@ class WearAdbInstaller(private val context: Context) {
             }
 
             val wfNote = if (watchFaceInstalled) {
-                " BrickEmuPy Live Watch Face was also installed — long-press your watch face → Add to select it."
+                " Emugotchi Live Watch Face was also installed — long-press your watch face → Add to select it."
             } else {
                 ""
             }
-            onProgress(AdbInstallProgress("Done", 1.0f, "BrickEmuPy Wear OS & Watch Face installed!"))
-            Result.success("BrickEmuPy Wear OS companion installed & launched on $cleanHost!$wfNote You can turn off Wireless debugging on your watch now.")
+            onProgress(AdbInstallProgress("Done", 1.0f, "Emugotchi Wear OS & Watch Face installed!"))
+            Result.success("Emugotchi Wear OS companion installed & launched on $cleanHost!$wfNote You can turn off Wireless debugging on your watch now.")
         } catch (t: Throwable) {
             Result.failure(
                 IOException("Wireless ADB install failed: ${t.message ?: t.javaClass.simpleName}", t)

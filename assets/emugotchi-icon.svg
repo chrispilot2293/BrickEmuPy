@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    
+    <linearGradient id="egg-pink" x1="35%" y1="10%" x2="70%" y2="95%">
+      <stop offset="0%" stop-color="#ff409e" />
+      <stop offset="55%" stop-color="#ec2688" />
+      <stop offset="100%" stop-color="#c4146a" />
+    </linearGradient>
+
+    
+    <linearGradient id="spot-white" x1="20%" y1="10%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="75%" stop-color="#f0f5f8" />
+      <stop offset="100%" stop-color="#d5e1e8" />
+    </linearGradient>
+
+    
+    <filter id="egg-shadow" x="-15%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#071a26" flood-opacity="0.35" />
+    </filter>
+
+    
+    <path id="egg-shape" d="M 256,84 C 334,84 392,192 392,292 C 392,378 334,428 256,428 C 178,428 120,378 120,292 C 120,192 178,84 256,84 Z" />
+
+    <clipPath id="egg-clip">
+      <use href="#egg-shape" />
+    </clipPath>
+  </defs>
+
+  
+  <g filter="url(#egg-shadow)">
+    
+    <use href="#egg-shape" fill="url(#egg-pink)" />
+
+    
+    <g clip-path="url(#egg-clip)">
+      
+      <ellipse cx="232" cy="142" rx="95" ry="48" fill="#ffffff" fill-opacity="0.14" />
+
+      
+      <path d="M 220,76 C 238,124 236,178 198,210 C 172,232 144,230 116,210 L 100,130 Z" fill="url(#spot-white)" stroke="#103245" stroke-width="18" stroke-linejoin="round" />
+
+      
+      <path d="M 316,92 C 276,118 268,168 296,204 C 320,234 358,236 402,216 L 404,104 Z" fill="url(#spot-white)" stroke="#103245" stroke-width="18" stroke-linejoin="round" />
+
+      
+      <path d="M 108,292 C 156,286 200,312 216,342 C 228,366 208,388 176,388 C 160,388 148,396 138,412 L 102,360 Z" fill="url(#spot-white)" stroke="#103245" stroke-width="18" stroke-linejoin="round" />
+
+      
+      <path d="M 404,274 C 362,266 340,286 324,320 C 310,350 286,358 266,382 C 252,398 248,416 248,440 L 408,440 Z" fill="url(#spot-white)" stroke="#103245" stroke-width="18" stroke-linejoin="round" />
+
+      
+      <path d="M 256,216 C 286,216 306,242 304,270 C 302,300 282,318 254,318 C 226,318 208,298 210,268 C 212,238 228,216 256,216 Z" fill="url(#spot-white)" stroke="#103245" stroke-width="18" stroke-linejoin="round" />
+    </g>
+
+    
+    <use href="#egg-shape" fill="none" stroke="#103245" stroke-width="18" stroke-linejoin="round" />
+  </g>
+</svg>

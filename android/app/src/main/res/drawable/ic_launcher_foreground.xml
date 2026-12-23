@@ -1,15 +1,152 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Classic BrickEmuPy LCD square-in-square icon -->
-    <path
-        android:fillColor="#0B4840"
-        android:pathData="M28,28h52v52h-52z M35,35v38h38v-38z"
-        android:fillType="evenOdd" />
-    <path
-        android:fillColor="#0B4840"
-        android:pathData="M41,41h26v26h-26z" />
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.78"
+        android:scaleY="0.78">
+        <!-- Soft drop shadow matching app-icon.svg -->
+        <path
+            android:fillColor="#48071A26"
+            android:pathData="M256,96 C334,96 392,204 392,304 C392,390 334,440 256,440 C178,440 120,390 120,304 C120,204 178,96 256,96 Z" />
+
+        <!-- Egg base pink gradient -->
+        <path android:pathData="M256,84 C334,84 392,192 392,292 C392,378 334,428 256,428 C178,428 120,378 120,292 C120,192 178,84 256,84 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="310"
+                    android:endY="411"
+                    android:startX="215"
+                    android:startY="118"
+                    android:type="linear">
+                    <item android:color="#FFFF409E" android:offset="0.0" />
+                    <item android:color="#FFEC2688" android:offset="0.55" />
+                    <item android:color="#FFC4146A" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Clipped interior gloss + white spotted pattern -->
+        <group>
+            <clip-path android:pathData="M256,84 C334,84 392,192 392,292 C392,378 334,428 256,428 C178,428 120,378 120,292 C120,192 178,84 256,84 Z" />
+
+            <!-- Top glossy highlight ellipse -->
+            <path
+                android:fillColor="#24FFFFFF"
+                android:pathData="M137,142 A95,48 0 1,0 327,142 A95,48 0 1,0 137,142 Z" />
+
+            <!-- Spot 1: top-left -->
+            <path
+                android:pathData="M220,76 C238,124 236,178 198,210 C172,232 144,230 116,210 L100,130 Z"
+                android:strokeColor="#FF103245"
+                android:strokeLineJoin="round"
+                android:strokeWidth="18">
+                <aapt:attr name="android:fillColor">
+                    <gradient
+                        android:endX="218"
+                        android:endY="225"
+                        android:startX="127"
+                        android:startY="91"
+                        android:type="linear">
+                        <item android:color="#FFFFFFFF" android:offset="0.0" />
+                        <item android:color="#FFF0F5F8" android:offset="0.75" />
+                        <item android:color="#FFD5E1E8" android:offset="1.0" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+
+            <!-- Spot 2: top-right -->
+            <path
+                android:pathData="M316,92 C276,118 268,168 296,204 C320,234 358,236 402,216 L404,104 Z"
+                android:strokeColor="#FF103245"
+                android:strokeLineJoin="round"
+                android:strokeWidth="18">
+                <aapt:attr name="android:fillColor">
+                    <gradient
+                        android:endX="384"
+                        android:endY="229"
+                        android:startX="295"
+                        android:startY="106"
+                        android:type="linear">
+                        <item android:color="#FFFFFFFF" android:offset="0.0" />
+                        <item android:color="#FFF0F5F8" android:offset="0.75" />
+                        <item android:color="#FFD5E1E8" android:offset="1.0" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+
+            <!-- Spot 3: bottom-left -->
+            <path
+                android:pathData="M108,292 C156,286 200,312 216,342 C228,366 208,388 176,388 C160,388 148,396 138,412 L102,360 Z"
+                android:strokeColor="#FF103245"
+                android:strokeLineJoin="round"
+                android:strokeWidth="18">
+                <aapt:attr name="android:fillColor">
+                    <gradient
+                        android:endX="210"
+                        android:endY="406"
+                        android:startX="127"
+                        android:startY="298"
+                        android:type="linear">
+                        <item android:color="#FFFFFFFF" android:offset="0.0" />
+                        <item android:color="#FFF0F5F8" android:offset="0.75" />
+                        <item android:color="#FFD5E1E8" android:offset="1.0" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+
+            <!-- Spot 4: bottom-right -->
+            <path
+                android:pathData="M404,274 C362,266 340,286 324,320 C310,350 286,358 266,382 C252,398 248,416 248,440 L408,440 Z"
+                android:strokeColor="#FF103245"
+                android:strokeLineJoin="round"
+                android:strokeWidth="18">
+                <aapt:attr name="android:fillColor">
+                    <gradient
+                        android:endX="384"
+                        android:endY="432"
+                        android:startX="280"
+                        android:startY="283"
+                        android:type="linear">
+                        <item android:color="#FFFFFFFF" android:offset="0.0" />
+                        <item android:color="#FFF0F5F8" android:offset="0.75" />
+                        <item android:color="#FFD5E1E8" android:offset="1.0" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+
+            <!-- Spot 5: center oval -->
+            <path
+                android:pathData="M256,216 C286,216 306,242 304,270 C302,300 282,318 254,318 C226,318 208,298 210,268 C212,238 228,216 256,216 Z"
+                android:strokeColor="#FF103245"
+                android:strokeLineJoin="round"
+                android:strokeWidth="18">
+                <aapt:attr name="android:fillColor">
+                    <gradient
+                        android:endX="290"
+                        android:endY="313"
+                        android:startX="229"
+                        android:startY="226"
+                        android:type="linear">
+                        <item android:color="#FFFFFFFF" android:offset="0.0" />
+                        <item android:color="#FFF0F5F8" android:offset="0.75" />
+                        <item android:color="#FFD5E1E8" android:offset="1.0" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+        </group>
+
+        <!-- Crisp outer egg contour -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M256,84 C334,84 392,192 392,292 C392,378 334,428 256,428 C178,428 120,378 120,292 C120,192 178,84 256,84 Z"
+            android:strokeColor="#FF103245"
+            android:strokeLineJoin="round"
+            android:strokeWidth="18" />
+    </group>
 </vector>

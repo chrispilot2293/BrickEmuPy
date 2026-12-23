@@ -27,6 +27,7 @@ class WearSyncListenerService : WearableListenerService() {
         const val PATH_MIRROR_START = "/brickemupy/mirror/start"
         const val PATH_MIRROR_STOP = "/brickemupy/mirror/stop"
         const val PATH_LIVE_VRAM = "/brickemupy/mirror/vram"
+        const val PATH_LIVE_COLOR = "/brickemupy/mirror/color"
         const val PATH_LIVE_AUDIO = "/brickemupy/mirror/audio"
         const val PATH_LIVE_AUDIO_RESET = "/brickemupy/mirror/audio_reset"
         const val PATH_REMOTE_INPUT = "/brickemupy/mirror/input"
@@ -72,14 +73,27 @@ class WearSyncListenerService : WearableListenerService() {
                     WearSyncBus.notifyCatalogUpdated()
                 }
             }
+            PATH_LIVE_COLOR -> {
+                if (messageEvent.data.isEmpty()) return
+                if (WearRuntimeManager.isLiveListenerActive()) return
+                val store = WearSyncedStore(applicationContext)
+                if (!store.liveMirrorMode) return
+                val copy = messageEvent.data.copyOf()
+                WatchFaceLiveUpdater.notifyFreshVramArrived()
+                val activeId = store.activeGameId
+                if (activeId != null) {
+                    WearLiveColorCache.put(activeId, copy)
+                    BrickComplicationRefresher.requestLcdRefreshCoalesced(applicationContext)
+                }
+            }
             PATH_LIVE_VRAM -> {
                 if (messageEvent.data.isEmpty()) return
+                if (WearRuntimeManager.isLiveListenerActive()) return
                 val store = WearSyncedStore(applicationContext)
                 // In Standalone mode, phone state/VRAM syncing is completely disabled!
                 if (!store.liveMirrorMode) return
 
                 val copy = messageEvent.data.copyOf()
-                WearSyncBus.notifyLiveVram(copy)
                 WatchFaceLiveUpdater.notifyFreshVramArrived()
 
                 val activeId = store.activeGameId

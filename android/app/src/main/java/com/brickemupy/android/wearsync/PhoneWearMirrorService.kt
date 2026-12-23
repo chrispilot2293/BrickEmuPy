@@ -19,6 +19,8 @@ import com.brickemupy.android.data.GameRepository
 import com.brickemupy.android.data.SettingsStore
 import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.emulation.EmulatorCallbacks
+import com.brickemupy.android.emulation.TamaColorCallbacks
+import com.brickemupy.android.emulation.TamaColorSession
 import com.brickemupy.android.widget.BrickWidgetLiveService
 import com.brickemupy.android.widget.BrickWidgetProvider
 import kotlinx.coroutines.CoroutineScope
@@ -35,8 +37,8 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Lightweight Phone Foreground Service that runs the active handheld natively on the phone's fast
  * CPU when the user opens BrickEmuPy on their Wear OS watch while the phone app is closed/in-pocket,
- * streaming 256-byte live VRAM frames at ~18 FPS, live Watch Speaker audio, and accepting instant
- * remote button presses, device switches, and simultaneous button combos.
+ * streaming 256-byte live VRAM frames (or 128x128 RGB Color JPEG frames), live Watch Speaker audio,
+ * and accepting instant remote button presses, device switches, and simultaneous button combos.
  */
 class PhoneWearMirrorService : Service() {
 
@@ -82,13 +84,24 @@ class PhoneWearMirrorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mirrorMutex = Mutex()
     private lateinit var bridge: EmulatorBridge
+    private val colorSession = TamaColorSession()
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile
     private var activeGameId: String? = null
     @Volatile
+    private var activeIsColor: Boolean = false
+    @Volatile
     private var activeGameTitle: String = "Handheld"
     @Volatile
     private var latestVram: ByteArray? = null
+
+    private fun pressActive(btn: String) {
+        if (activeIsColor) colorSession.pressButton(btn) else bridge.pressButton(btn)
+    }
+
+    private fun releaseActive(btn: String) {
+        if (activeIsColor) colorSession.releaseButton(btn) else bridge.releaseButton(btn)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -107,23 +120,23 @@ class PhoneWearMirrorService : Service() {
                 if (wakeLock?.isHeld == false) wakeLock?.acquire(30 * 60 * 1000L)
             }
             when {
-                cmd.startsWith("P:") -> bridge.pressButton(cmd.removePrefix("P:"))
-                cmd.startsWith("R:") -> bridge.releaseButton(cmd.removePrefix("R:"))
+                cmd.startsWith("P:") -> pressActive(cmd.removePrefix("P:"))
+                cmd.startsWith("R:") -> releaseActive(cmd.removePrefix("R:"))
                 cmd.startsWith("PULSE:") -> {
                     val btn = cmd.removePrefix("PULSE:")
                     scope.launch {
-                        bridge.pressButton(btn)
+                        pressActive(btn)
                         delay(130L)
-                        bridge.releaseButton(btn)
+                        releaseActive(btn)
                     }
                 }
                 cmd.startsWith("BURST:") -> {
                     val btn = cmd.removePrefix("BURST:")
                     scope.launch {
                         repeat(3) {
-                            bridge.pressButton(btn)
+                            pressActive(btn)
                             delay(65L)
-                            bridge.releaseButton(btn)
+                            releaseActive(btn)
                             delay(65L)
                         }
                     }
@@ -132,17 +145,20 @@ class PhoneWearMirrorService : Service() {
                     val btns = cmd.removePrefix("COMBO:").split(',').map { it.trim() }.filter { it.isNotEmpty() }
                     if (btns.isNotEmpty()) {
                         scope.launch {
-                            btns.forEach { bridge.pressButton(it) }
+                            btns.forEach { pressActive(it) }
                             delay(165L)
-                            btns.forEach { bridge.releaseButton(it) }
+                            btns.forEach { releaseActive(it) }
                         }
                     }
                 }
                 cmd == "RESET" -> {
-                    bridge.reset()
+                    if (activeIsColor) colorSession.reset() else bridge.reset()
                     PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
                 }
-                cmd == "CLOCK" -> bridge.syncClockToAndroidNow(force = true)
+                cmd == "CLOCK" -> {
+                    if (activeIsColor) colorSession.syncClockNow(notify = false)
+                    else bridge.syncClockToAndroidNow(force = true)
+                }
             }
         }
     }
@@ -199,46 +215,81 @@ class PhoneWearMirrorService : Service() {
                 persistCurrentState()
                 PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
                 PhoneWearMirrorHub.clearLastKnownVram()
+                runCatching { colorSession.stop() }
                 runCatching { bridge.stopSession() }
                 activeGameId = null
+                activeIsColor = false
                 latestVram = null
 
                 val prepared = runCatching { repo.prepareSession(entry, prefs) }.getOrNull() ?: return@withLock
-                prepared.svgScene.recycle() // Service only needs CPU + VRAM + audio bytes!
+                prepared.svgScene.recycle() // Service only needs CPU + VRAM/Color + audio bytes!
                 activeGameId = entry.id
+                activeIsColor = entry.isColorTama
                 activeGameTitle = entry.displayName
                 updateNotification()
 
                 val savedState = repo.loadStateBytes(entry.id)
-                bridge.startSession(
-                    configJson = prepared.resolvedConfigJson,
-                    callbacks = object : EmulatorCallbacks {
-                        override fun onReady() {}
-                        override fun onVram(vram: ByteArray) {
-                            latestVram = vram
-                            PhoneWearMirrorHub.broadcastVram(applicationContext, vram, gameId = entry.id)
+                if (entry.isColorTama) {
+                    val devKey = prepared.colorDeviceKey ?: "idl"
+                    val romPath = prepared.resolvedRomPath ?: return@withLock
+                    val savPath = prepared.colorSavePath ?: ""
+                    var lastEncMs = 0L
+                    colorSession.start(
+                        deviceKey = devKey,
+                        romPath = romPath,
+                        savPath = savPath,
+                        initialStateBytes = savedState,
+                        autoSync = prefs.autoSyncClock,
+                        cb = object : TamaColorCallbacks {
+                            override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
+                                val now = android.os.SystemClock.uptimeMillis()
+                                if (now - lastEncMs >= 85L && PhoneWearMirrorHub.hasAnyWearConsumers()) {
+                                    lastEncMs = now
+                                    val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 70)
+                                    PhoneWearMirrorHub.broadcastColorFrame(applicationContext, jpg, gameId = entry.id)
+                                }
+                            }
+                            override fun onAudioBatch(packedEvents: ByteArray) {
+                                PhoneWearMirrorHub.broadcastAudio(applicationContext, packedEvents)
+                            }
+                            override fun onAudioReset() {
+                                PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
+                            }
+                            override fun onClockSyncResult(success: Boolean, message: String) {}
+                            override fun onError(message: String) {}
                         }
-                        override fun onAudioBatch(packedEvents: ByteArray) {
-                            // Stream audio exclusively to the watch speaker — keep pocket phone silent!
-                            PhoneWearMirrorHub.broadcastAudio(applicationContext, packedEvents)
-                        }
-                        override fun onAudioReset() {
-                            PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
-                        }
-                        override fun onSvgElement(elementId: String, visible: Boolean) {}
-                        override fun onClockSyncResult(success: Boolean, message: String) {}
-                        override fun onError(message: String) {}
-                    },
-                    autoSyncClock = prefs.autoSyncClock,
-                    initialStateBytes = savedState,
-                    targetFps = 20
-                )
+                    )
+                } else {
+                    bridge.startSession(
+                        configJson = prepared.resolvedConfigJson,
+                        callbacks = object : EmulatorCallbacks {
+                            override fun onReady() {}
+                            override fun onVram(vram: ByteArray) {
+                                latestVram = vram
+                                PhoneWearMirrorHub.broadcastVram(applicationContext, vram, gameId = entry.id)
+                            }
+                            override fun onAudioBatch(packedEvents: ByteArray) {
+                                // Stream audio exclusively to the watch speaker — keep pocket phone silent!
+                                PhoneWearMirrorHub.broadcastAudio(applicationContext, packedEvents)
+                            }
+                            override fun onAudioReset() {
+                                PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
+                            }
+                            override fun onSvgElement(elementId: String, visible: Boolean) {}
+                            override fun onClockSyncResult(success: Boolean, message: String) {}
+                            override fun onError(message: String) {}
+                        },
+                        autoSyncClock = prefs.autoSyncClock,
+                        initialStateBytes = savedState,
+                        targetFps = 20
+                    )
+                }
             }
 
             // Push matching SVG/manifest bundle + full playable phone catalog, then send fresh VRAM
             runCatching {
                 val syncMgr = WearSyncManager(applicationContext)
-                val state = bridge.exportStateBytes()
+                val state = if (activeIsColor) colorSession.exportStateBytes() else bridge.exportStateBytes()
                 syncMgr.syncGameToWatches(
                     entry = entry,
                     prefs = prefs,
@@ -255,7 +306,8 @@ class PhoneWearMirrorService : Service() {
         val id = activeGameId ?: return
         val repo = GameRepository(applicationContext)
         runCatching {
-            bridge.exportStateBytes()?.let { repo.saveStateBytes(id, it) }
+            val st = if (activeIsColor) colorSession.exportStateBytes() else bridge.exportStateBytes()
+            st?.let { repo.saveStateBytes(id, it) }
             latestVram?.let { repo.saveVramSnapshot(id, it) }
         }
     }
@@ -264,9 +316,11 @@ class PhoneWearMirrorService : Service() {
         PhoneWearMirrorHub.registerBackgroundInputHandler(null)
         PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
         persistCurrentState()
+        runCatching { colorSession.stop() }
         runCatching { bridge.stopSession() }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         activeGameId = null
+        activeIsColor = false
         BrickWidgetLiveService.setWearMirrorActive(applicationContext, false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -275,6 +329,7 @@ class PhoneWearMirrorService : Service() {
     override fun onDestroy() {
         PhoneWearMirrorHub.registerBackgroundInputHandler(null)
         persistCurrentState()
+        runCatching { colorSession.stop() }
         runCatching { bridge.stopSession() }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null

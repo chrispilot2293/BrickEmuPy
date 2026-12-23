@@ -1,22 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="watch_face_name">BrickEmuPy Live</string>
-    <string name="display_size_label">Display Size</string>
-    <string name="size_fill">Fill Screen</string>
-    <string name="size_large">Large</string>
-    <string name="size_classic">Classic</string>
-    <string name="control_style_label">Touch Zones</string>
-    <string name="controls_3zone">3-Zone Clean (L/C/R)</string>
-    <string name="controls_labels">3-Zone + A/B/C Labels</string>
-    <string name="aod_color_label">AOD Pixel Color</string>
-    <string name="color_white">Pure White</string>
-    <string name="color_cyan">Indiglo Cyan</string>
-    <string name="color_mint">Mint Phosphor</string>
-    <string name="color_amber">Warm Amber</string>
-    <string name="color_pink">Retro Pink</string>
-    <string name="color_green">Classic Green</string>
-    <string name="slot_lcd_name">Handheld Screen</string>
-    <string name="slot_btn_a_name">Left Zone (A)</string>
-    <string name="slot_btn_b_name">Center Zone (B)</string>
-    <string name="slot_btn_c_name">Right Zone (C)</string>
+    <string name="watch_face_name">Emugotchi Live</string>
+    <string name="slot_lcd_label">Live Handheld Display</string>
+    <string name="slot_btn_a_label">Button A</string>
+    <string name="slot_btn_b_label">Button B</string>
+    <string name="slot_btn_c_label">Button C</string>
 </resources>

@@ -1,0 +1,192 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" width="400" height="500">
+  <defs>
+    
+    <radialGradient id="redShellGrad" cx="38%" cy="28%" r="72%" fx="34%" fy="24%">
+      <stop offset="0%" stop-color="#f23029" />
+      <stop offset="50%" stop-color="#d61813" />
+      <stop offset="85%" stop-color="#b00e0a" />
+      <stop offset="100%" stop-color="#870805" />
+    </radialGradient>
+
+    
+    <linearGradient id="shellHighlight" x1="20%" y1="5%" x2="75%" y2="85%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.55" />
+      <stop offset="35%" stop-color="#ffffff" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    
+    <linearGradient id="faceplateGrad" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="55%" stop-color="#f4f5f7" />
+      <stop offset="100%" stop-color="#e1e4e8" />
+    </linearGradient>
+
+    
+    <linearGradient id="redBezelGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#c91814" />
+      <stop offset="100%" stop-color="#de241f" />
+    </linearGradient>
+
+    
+    <linearGradient id="screenOffGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4e5256" />
+      <stop offset="50%" stop-color="#414549" />
+      <stop offset="100%" stop-color="#35383c" />
+    </linearGradient>
+
+    
+    <linearGradient id="yellowWingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffe159" />
+      <stop offset="100%" stop-color="#f2b91d" />
+    </linearGradient>
+
+    
+    <radialGradient id="wellGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="65%" stop-color="#9e120e" />
+      <stop offset="100%" stop-color="#690806" />
+    </radialGradient>
+
+    
+    <radialGradient id="buttonGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#fffde0" />
+      <stop offset="65%" stop-color="#f7f099" />
+      <stop offset="100%" stop-color="#ded266" />
+    </radialGradient>
+
+    
+    
+
+    
+    
+
+    
+    <clipPath id="faceplateClip">
+      <path d="M 200,70
+           C 272,70 332,154 332,254
+           C 332,346 276,404 200,404
+           C 124,404 68,346 68,254
+           C 68,154 128,70 200,70 Z" />
+    </clipPath>
+  </defs>
+
+  
+  <g>
+    <path d="M 200,34
+         C 290,34 372,144 372,276
+         C 372,394 298,468 200,468
+         C 102,468 28,394 28,276
+         C 28,144 110,34 200,34 Z" fill="url(#redShellGrad)" stroke="#960b08" stroke-width="1.5" />
+    
+    <path d="M 200,42
+         C 284,42 362,148 362,274
+         C 362,386 292,458 200,458
+         C 108,458 38,386 38,274
+         C 38,148 116,42 200,42 Z" fill="none" stroke="url(#shellHighlight)" stroke-width="6" />
+  </g>
+
+  
+  <path d="M 154,43 Q 200,26 246,43 Q 248,54 238,54 Q 200,42 162,54 Q 152,54 154,43 Z" fill="#1f1416" stroke="#960b08" stroke-width="1.2" />
+  <path d="M 164,43 Q 200,32 236,43" fill="none" stroke="#614e52" stroke-width="1.5" stroke-opacity="0.6" />
+
+  
+  <path d="M 200,70
+       C 272,70 332,154 332,254
+       C 332,346 276,404 200,404
+       C 124,404 68,346 68,254
+       C 68,154 128,70 200,70 Z" fill="url(#faceplateGrad)" stroke="#b01410" stroke-width="1.8" />
+
+  
+  <g clip-path="url(#faceplateClip)">
+    
+    <path d="M 164,112
+         C 154,110 146,105 144,98
+         C 142,92 149,89 154,93
+         C 155,87 162,88 164,96 Z" fill="url(#yellowWingGrad)" />
+    
+    <path d="M 236,112
+         C 246,110 254,105 256,98
+         C 258,92 251,89 246,93
+         C 245,87 238,88 236,96 Z" fill="url(#yellowWingGrad)" />
+
+    
+    <path d="M 166,125 L 166,85 L 200,66 L 234,85 L 234,125 Z" fill="#d61b17" />
+
+    
+    <rect x="171" y="88" width="58" height="33" rx="9" ry="9" fill="#ffffff" />
+
+    
+    <ellipse cx="182" cy="104" rx="4" ry="5.5" fill="#d61b17" />
+    <ellipse cx="218" cy="104" rx="4" ry="5.5" fill="#d61b17" />
+
+    
+    <ellipse cx="200" cy="107" rx="3.2" ry="2.2" fill="none" stroke="#d61b17" stroke-width="1.6" />
+    <path d="M 195,112 Q 200,117 205,112" fill="none" stroke="#d61b17" stroke-width="1.8" stroke-linecap="round" />
+
+    
+    <g transform="translate(200, 78)">
+      <circle cx="0" cy="0" r="6.8" fill="#ffffff" />
+      <g stroke="#d61b17" stroke-width="1.5" stroke-linecap="round">
+        <line x1="0" y1="-6.8" x2="0" y2="6.8" />
+        <line x1="-5.9" y1="-3.4" x2="5.9" y2="3.4" />
+        <line x1="-5.9" y1="3.4" x2="5.9" y2="-3.4" />
+      </g>
+    </g>
+  </g>
+
+  
+  <path d="M 200,72.5
+       C 270,72.5 329.5,155 329.5,254
+       C 329.5,344 274,401.5 200,401.5
+       C 126,401.5 70.5,344 70.5,254
+       C 70.5,155 130,72.5 200,72.5 Z" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.7" />
+
+  
+  <rect x="108" y="124" width="184" height="210" rx="15" ry="15" fill="url(#redBezelGrad)" stroke="#9e120e" stroke-width="1.5" />
+  <rect x="110" y="126" width="180" height="206" rx="13.5" ry="13.5" fill="none" stroke="#ff635e" stroke-width="1" stroke-opacity="0.45" />
+
+  
+  <g>
+    <path id="reflector" d="M 122,130
+         H 278
+         Q 286,130 286,138
+         V 300
+         H 114
+         V 138
+         Q 114,130 122,130 Z" fill="url(#screenOffGrad)" stroke="#2b2e31" stroke-width="1.5" />
+  </g>
+  
+  <path d="M 122,131 H 278 Q 285,131 285,138 V 205 L 115,245 V 138 Q 115,131 122,131 Z" fill="#ffffff" fill-opacity="0.045" />
+
+  
+  <g font-family="&#39;Arial Rounded MT Bold&#39;, &#39;Helvetica Rounded&#39;, Arial, sans-serif" font-weight="900" font-size="22" text-anchor="middle" letter-spacing="0.5">
+    
+    <text x="200.9" y="325.9" fill="#8f0f0c">TMGC+C</text>
+    
+    <text x="199.2" y="324.2" fill="#f75b56">TMGC+C</text>
+    
+    <text x="200" y="325" fill="#d41c17">TMGC+C</text>
+  </g>
+
+  
+  
+  <g id="btnA" transform="translate(136, 384)">
+    <circle cx="0" cy="0" r="22.5" fill="url(#wellGrad)" />
+    <circle cx="0" cy="0" r="19.5" fill="url(#buttonGrad)" stroke="#c9bd5b" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-6" rx="7" ry="4" fill="#ffffff" fill-opacity="0.7" transform="rotate(-25 -4 -6)" />
+  </g>
+
+  
+  <g id="btnB" transform="translate(200, 402)">
+    <circle cx="0" cy="0" r="22.5" fill="url(#wellGrad)" />
+    <circle cx="0" cy="0" r="19.5" fill="url(#buttonGrad)" stroke="#c9bd5b" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-6" rx="7" ry="4" fill="#ffffff" fill-opacity="0.7" transform="rotate(-25 -4 -6)" />
+  </g>
+
+  
+  <g id="btnC" transform="translate(264, 384)">
+    <circle cx="0" cy="0" r="22.5" fill="url(#wellGrad)" />
+    <circle cx="0" cy="0" r="19.5" fill="url(#buttonGrad)" stroke="#c9bd5b" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-6" rx="7" ry="4" fill="#ffffff" fill-opacity="0.7" transform="rotate(-25 -4 -6)" />
+  </g>
+</svg>

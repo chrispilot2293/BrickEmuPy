@@ -25,8 +25,8 @@ android {
         applicationId = "com.brickemupy.watchface"
         minSdk = 33
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.8.0"
+        versionCode = 15
+        versionName = "2.0.1"
     }
 
     signingConfigs {

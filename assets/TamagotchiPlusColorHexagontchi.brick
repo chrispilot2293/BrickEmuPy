@@ -1,0 +1,33 @@
+{
+    "id": "c0100002-51c3-4a02-9002-000000000002",
+    "core": "S1C33",
+    "clock": 20000000,
+    "face_path": "./assets/TamagotchiPlusColorHexagontchi.svg",
+    "credits": "Color Tamagotchi core powered by maragotchi/tamaemu (GPL-3.0)",
+    "mask_options": {
+        "rom_path": "./assets/TamagotchiPlusColorHexagontchi.bin",
+        "tamaemu_device": "plus-color-hexa"
+    },
+    "buttons": {
+        "btnA": {
+            "hot_keys": [
+                65
+            ]
+        },
+        "btnB": {
+            "hot_keys": [
+                83
+            ]
+        },
+        "btnC": {
+            "hot_keys": [
+                68
+            ]
+        }
+    },
+    "display": {
+        "motion_blur": 0.0,
+        "ghost_segments": 0.0,
+        "shadow": 0
+    }
+}

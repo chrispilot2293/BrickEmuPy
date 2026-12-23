@@ -142,7 +142,6 @@ class BrickSvgScene(
                 }
             }
         }
-        cachedGhostBitmap?.recycle()
         cachedGhostBitmap = bmp
         cachedGhostKey = key
         return bmp
@@ -185,7 +184,6 @@ class BrickSvgScene(
                 }
             }
         }
-        cachedMatrixGhostBitmap?.recycle()
         cachedMatrixGhostBitmap = bmp
         cachedMatrixGhostKey = key
         return bmp
@@ -203,7 +201,6 @@ class BrickSvgScene(
         }
         val bmp = renderSvgToBitmap(svgXml, viewBoxWidth, viewBoxHeight, targetWidth)
         if (bmp != null) {
-            cachedBodyBitmap?.recycle()
             cachedBodyBitmap = bmp
             cachedReflectorKey = key
         }
@@ -217,7 +214,6 @@ class BrickSvgScene(
         }
         val bmp = renderSvgToBitmap(xml, viewBoxWidth, viewBoxHeight, targetWidth)
         if (bmp != null) {
-            cachedOverlayBitmap?.recycle()
             cachedOverlayBitmap = bmp
         }
         return cachedOverlayBitmap
@@ -230,7 +226,6 @@ class BrickSvgScene(
         }
         val bmp = renderSvgToBitmap(xml, viewBoxWidth, viewBoxHeight, targetWidth)
         if (bmp != null) {
-            cachedOutputBitmaps[elementId]?.recycle()
             cachedOutputBitmaps[elementId] = bmp
         }
         return cachedOutputBitmaps[elementId]
@@ -264,7 +259,10 @@ class BrickSvgScene(
         style: com.brickemupy.android.model.LcdStyleConfig,
         fullScreenLcd: Boolean,
         dynamicPixelColor: Int? = null,
-        dynamicReflectorColor: Int? = null
+        dynamicReflectorColor: Int? = null,
+        colorFramePixels: IntArray? = null,
+        colorW: Int = 128,
+        colorH: Int = 128
     ): Bitmap {
         val safeW = outWidth.coerceIn(160, 720)
         val safeH = outHeight.coerceIn(160, 900)
@@ -302,7 +300,7 @@ class BrickSvgScene(
 
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.FILL
-                this.color = reflectorColor
+                this.color = if (colorFramePixels != null) android.graphics.Color.BLACK else reflectorColor
             }
             val bgRect = RectF(left, top, left + drawW, top + drawH)
             val radius = min(drawW, drawH) * 0.06f
@@ -319,6 +317,19 @@ class BrickSvgScene(
             if (bodyBmp != null && !bodyBmp.isRecycled) {
                 canvas.drawBitmap(bodyBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
             }
+        }
+
+        if (colorFramePixels != null && colorFramePixels.size >= colorW * colorH) {
+            val colorBmp = Bitmap.createBitmap(colorW, colorH, Bitmap.Config.ARGB_8888)
+            colorBmp.setPixels(colorFramePixels, 0, colorW, 0, 0, colorW, colorH)
+            val pixelPaint = Paint().apply {
+                isFilterBitmap = false
+                isAntiAlias = false
+            }
+            canvas.drawBitmap(colorBmp, null, lcdDisplayBounds, pixelPaint)
+            colorBmp.recycle()
+            canvas.restore()
+            return bmp
         }
 
         val ramSize = vram?.size ?: 0

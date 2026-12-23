@@ -259,6 +259,7 @@ class AndroidEmulatorSession:
                 self._paused = False
                 self._reset_audio()
                 self._reset_timing()
+                self._clock_sync.trigger_recheck()
                 self._emit_vram(force=True)
             elif op == CMD_RESET:
                 self._reset_audio()

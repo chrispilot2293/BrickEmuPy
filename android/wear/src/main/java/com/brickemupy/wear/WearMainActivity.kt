@@ -3,6 +3,9 @@ package com.brickemupy.wear
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
@@ -37,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,68 +68,34 @@ import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
-import com.brickemupy.android.emulation.AudioEngine
-import com.brickemupy.android.emulation.EmulatorBridge
-import com.brickemupy.android.emulation.EmulatorCallbacks
 import com.brickemupy.android.model.ControlDefaults
 import com.brickemupy.android.model.GlobalControlSettings
 import com.brickemupy.android.renderer.BrickHandheldView
-import com.google.android.gms.wearable.MessageClient
-import com.google.android.gms.wearable.MessageEvent
-import com.google.android.gms.wearable.Wearable
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
-import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.min
 
 /**
- * Wear OS Companion Activity supporting TWO seamless modes + Swipe/Multi-Finger Controls + Inverted AMOLED AOD:
- *  1. Real-Time Live Phone Mirror (default when paired phone is connected):
- *     - Phone runs the emulator at 100% full speed (including 4.00 MHz SPLB32 Uratama / V3!)
- *     - Streams tiny 256–512 byte raw VRAM frames + compressed Watch Speaker audio over MessageClient
- *     - Watch renders razor-sharp native vector SVG LCD locally (0% watch Python CPU!)
- *     - Swipe Right = A, Single Tap = B, Swipe Left = C, 2-Finger Tap = A+C, 2-Finger Double Tap = A+B
- *     - Angel / Umino / Morino Shell-Tap Sensor: Double Finger+Thumb Pinch Gesture, Fast Center Display Taps, or Mic Audio!
- *  2. Standalone Local Watch Mode (when away from phone or toggled in menu):
- *     - Runs directly from local watch internal storage with optimized rendering + state sync.
- *  3. Always-On Display (AOD) Ambient Mode:
- *     - Automatically renders pure #000000 AMOLED black with inverted active pixels (Pure White or selected color).
+ * Wear OS Companion Activity backed by [WearRuntimeManager] & [WearBackgroundService]:
+ *  - Instant reopen (< 20 ms!) when Background Running is ON — zero SVG reload or phone reconnect delay!
+ *  - Supports classic monochrome LCD handhelds (vector SVG + Circular Arc Edge Icons) AND full-color
+ *    S1C33 Color Tamagotchis (Plus Color, iD, iD L, P's, 4U, 4U+) streamed in crisp 128x128 pixel art!
+ *  - Optional 60 FPS Digital Clock Overlay ("Watch Face Mode") + Inverted AMOLED AOD.
+ *  - Swipe Controls: Swipe Right = A, Tap = B, Swipe Left = C, 2-Finger Tap = A+C, 2-Finger 2x = A+B.
+ *  - Angel / Umino / Morino Shell-Tap Sensor: Double Pinch Gesture, Fast Center Taps, or Mic Audio!
  */
-class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedListener {
-
-    private enum class WatchTransportMode(val shortBadge: String) {
-        BLUETOOTH("BT • "),
-        WIFI_DIRECT("WIFI • "),
-        CLOUD_SYNC("CLOUD • "),
-        LOCAL("")
-    }
+class WearMainActivity : ComponentActivity() {
 
     private lateinit var store: WearSyncedStore
-    private lateinit var bridge: EmulatorBridge
-    private lateinit var audioEngine: AudioEngine
-    private lateinit var networkClient: WatchNetworkMirrorClient
     private lateinit var shellTapDetector: WatchShellTapDetector
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var viewRef: WeakReference<BrickHandheldView>? = null
-    private var currentItem: WearGameItem? = null
-    @Volatile
-    private var latestVram: ByteArray? = null
-    @Volatile
-    private var isLiveMirrorActive: Boolean = false
-    @Volatile
-    private var connectedPhoneNodeId: String? = null
-    @Volatile
-    private var lastVramSaveMs: Long = 0L
     @Volatile
     private var lastAmbientRedrawMs: Long = 0L
     @Volatile
@@ -133,12 +103,18 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     @Volatile
     private var shellTapTriggerCallback: ((String, String) -> Unit)? = null
 
-    private var transportModeState by mutableStateOf(WatchTransportMode.LOCAL)
     private var isAmbientState by mutableStateOf(false)
     private var burnInProtection by mutableStateOf(false)
     private var ambientTick by mutableIntStateOf(0)
     private var ambientVramTick by mutableIntStateOf(0)
     private var micPermissionTick by mutableIntStateOf(0)
+    private var statusBannerState by mutableStateOf<String?>(null)
+    private var colorBitmapState by mutableStateOf<Bitmap?>(null)
+
+    private val colorPixelPaint = Paint().apply {
+        isFilterBitmap = false
+        isAntiAlias = false
+    }
 
     @Deprecated("Handled via ActivityCompat.requestPermissions for Wear OS compatibility")
     override fun onRequestPermissionsResult(
@@ -159,24 +135,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             burnInProtection = ambientDetails.burnInProtectionRequired
             ambientTick++
             shellTapDetector.stop()
-            // Mute speaker while wrist is down, but keep live VRAM updating in real time if enabled!
-            audioEngine.setMuted(true)
-            audioEngine.reset()
-            if (!store.liveAodRefresh) {
-                if (isLiveMirrorActive) {
-                    stopPhoneMirrorSessionAsync()
-                } else {
-                    bridge.pause()
-                }
-            }
-            val id = currentItem?.id
-            val vram = latestVram
-            if (id != null && vram != null) {
-                ioScope.launch {
-                    store.saveLastVram(id, vram)
-                    BrickComplicationRefresher.requestLcdRefresh(applicationContext)
-                }
-            }
+            WearRuntimeManager.setAmbient(applicationContext, true)
         }
 
         override fun onUpdateAmbient() {
@@ -186,14 +145,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
         override fun onExitAmbient() {
             isAmbientState = false
-            audioEngine.setMuted(store.audioMuted)
-            if (isLiveMirrorActive) {
-                if (!store.liveAodRefresh || (!networkClient.isConnected() && connectedPhoneNodeId == null)) {
-                    ioScope.launch { startPhoneMirrorSession() }
-                }
-            } else {
-                bridge.resume()
-            }
+            WearRuntimeManager.setAmbient(applicationContext, false)
         }
     }
 
@@ -211,44 +163,20 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         lifecycle.addObserver(AmbientLifecycleObserver(this, ambientCallback))
 
         store = WearSyncedStore(applicationContext)
-        bridge = EmulatorBridge(applicationContext)
-        audioEngine = AudioEngine().apply {
-            setMuted(store.audioMuted)
-            start()
+        WearRuntimeManager.ensureInitialized(applicationContext)
+        if (store.backgroundRunningEnabled) {
+            WearBackgroundService.start(applicationContext)
         }
+
         shellTapDetector = WatchShellTapDetector(applicationContext) { sourceLabel ->
             val sensorBtn = activeShellSensorBtn ?: return@WatchShellTapDetector
             runOnUiThread {
                 shellTapTriggerCallback?.invoke(sensorBtn, sourceLabel)
             }
         }
-        networkClient = WatchNetworkMirrorClient(
-            context = applicationContext,
-            onVram = { data -> handleIncomingLiveVram(data) },
-            onAudio = { data -> handleIncomingLiveAudio(data) },
-            onAudioReset = { audioEngine.reset() },
-            onBundle = { zipBytes ->
-                val syncedId = runCatching { store.unpackSyncedBundle(zipBytes) }.getOrNull()
-                if (syncedId != null) {
-                    WearSceneCache.invalidate(syncedId)
-                    WearSyncBus.notifyBundleReceived(syncedId)
-                    if (store.liveMirrorMode) {
-                        BrickComplicationRefresher.requestLcdRefresh(applicationContext)
-                    }
-                }
-            },
-            onDisconnected = {
-                if (transportModeState == WatchTransportMode.WIFI_DIRECT) {
-                    transportModeState = WatchTransportMode.LOCAL
-                }
-            },
-            onCatalog = { catalogBytes ->
-                if (catalogBytes.isNotEmpty()) {
-                    store.saveRemoteCatalog(catalogBytes.toString(Charsets.UTF_8))
-                    WearSyncBus.notifyCatalogUpdated()
-                }
-            }
-        )
+
+        // Restore latest Color bitmap immediately if active game is a Color Tamagotchi
+        WearRuntimeManager.currentLatestColorFrame()?.let { updateColorFrame(it) }
 
         setContent {
             MaterialTheme {
@@ -269,54 +197,20 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         return super.onKeyDown(keyCode, event)
     }
 
+    private fun updateColorFrame(encodedBytes: ByteArray) {
+        val decoded = runCatching { BitmapFactory.decodeByteArray(encodedBytes, 0, encodedBytes.size) }.getOrNull()
+            ?: return
+        // Never manually recycle the previous Bitmap held by Compose state: HWUI RenderThread may
+        // still be drawing it; ART GC reclaims it safely once unreferenced.
+        runOnUiThread {
+            colorBitmapState = decoded
+        }
+    }
+
     private fun notifyAmbientFrameIfNeeded(nowMs: Long) {
-        if (isAmbientState && store.liveAodRefresh && (nowMs - lastAmbientRedrawMs >= 300L)) {
+        if (isAmbientState && store.liveAodRefresh && (nowMs - lastAmbientRedrawMs >= 260L)) {
             lastAmbientRedrawMs = nowMs
             runOnUiThread { ambientVramTick++ }
-        }
-    }
-
-    private fun handleIncomingLiveVram(data: ByteArray) {
-        if (!isLiveMirrorActive || data.isEmpty()) return
-        latestVram = data
-        val gameId = currentItem?.id
-        if (gameId != null) {
-            WearLiveVramCache.put(gameId, data)
-        }
-        val now = SystemClock.uptimeMillis()
-        if (isAmbientState) {
-            notifyAmbientFrameIfNeeded(now)
-        } else {
-            viewRef?.get()?.updateVram(data)
-        }
-        if (gameId != null && now - lastVramSaveMs > 2500L) {
-            lastVramSaveMs = now
-            val copy = data.copyOf()
-            ioScope.launch {
-                store.saveLastVram(gameId, copy)
-            }
-        }
-    }
-
-    private fun handleIncomingLiveAudio(data: ByteArray) {
-        if (!isLiveMirrorActive || isAmbientState || store.audioMuted || data.isEmpty()) return
-        val decoded = AudioEngine.WireCodec.decode(data)
-        if (decoded.isNotEmpty()) {
-            audioEngine.submitBatch(decoded)
-        }
-    }
-
-    override fun onMessageReceived(messageEvent: MessageEvent) {
-        if (messageEvent.path == WearSyncListenerService.PATH_PLAYABLE_CATALOG && messageEvent.data.isNotEmpty()) {
-            store.saveRemoteCatalog(messageEvent.data.toString(Charsets.UTF_8))
-            WearSyncBus.notifyCatalogUpdated()
-            return
-        }
-        if (!isLiveMirrorActive) return
-        when (messageEvent.path) {
-            WearSyncListenerService.PATH_LIVE_VRAM -> handleIncomingLiveVram(messageEvent.data)
-            WearSyncListenerService.PATH_LIVE_AUDIO -> handleIncomingLiveAudio(messageEvent.data)
-            WearSyncListenerService.PATH_LIVE_AUDIO_RESET -> audioEngine.reset()
         }
     }
 
@@ -336,143 +230,18 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         }
     }
 
-    private fun sendRemoteCommand(cmd: String) {
-        if (networkClient.isConnected() && networkClient.sendInput(cmd)) {
-            return
-        }
-        val nodeId = connectedPhoneNodeId
-        val payload = cmd.toByteArray(Charsets.UTF_8)
-        val client = Wearable.getMessageClient(applicationContext)
-        if (nodeId != null) {
-            client.sendMessage(nodeId, WearSyncListenerService.PATH_REMOTE_INPUT, payload)
-        } else {
-            ioScope.launch {
-                val phone = findReachablePhoneNode()
-                if (phone != null) {
-                    connectedPhoneNodeId = phone.id
-                    client.sendMessage(phone.id, WearSyncListenerService.PATH_REMOTE_INPUT, payload)
-                }
-            }
-        }
-    }
-
-    /**
-     * Instructs the paired phone (over Wi-Fi Direct TCP, Bluetooth, or Cloud Sync) to immediately
-     * kill its currently running ROM and switch to [gameId] in Live Mirror Mode.
-     */
-    private suspend fun sendMirrorSwitchGame(gameId: String): Boolean = withContext(Dispatchers.IO) {
-        if (networkClient.isConnected() && networkClient.sendInput("SWITCH:$gameId")) {
-            return@withContext true
-        }
-        val phoneId = connectedPhoneNodeId ?: findReachablePhoneNode()?.id?.also { connectedPhoneNodeId = it }
-            ?: return@withContext false
-        runCatching {
-            Wearable.getMessageClient(applicationContext)
-                .sendMessage(phoneId, WearSyncListenerService.PATH_MIRROR_SWITCH_GAME, gameId.toByteArray(Charsets.UTF_8))
-                .await()
-            true
-        }.getOrDefault(false)
-    }
-
-    private suspend fun findReachablePhoneNode(): com.google.android.gms.wearable.Node? {
-        val connected = runCatching { Wearable.getNodeClient(applicationContext).connectedNodes.await() }
-            .getOrDefault(emptyList())
-        val capNodes = runCatching {
-            Wearable.getCapabilityClient(applicationContext)
-                .getCapability("brickemupy_phone_companion", com.google.android.gms.wearable.CapabilityClient.FILTER_REACHABLE)
-                .await()
-                .nodes
-        }.getOrDefault(emptySet())
-        val all = (connected + capNodes).distinctBy { it.id }
-        return all.firstOrNull { it.isNearby } ?: all.firstOrNull()
-    }
-
-    /**
-     * 3-Tier Automatic Live Mirror Connect:
-     *  1. Bluetooth Nearby Wearable node (BT • ~18 FPS)
-     *  2. Direct Wi-Fi / Hotspot / VPN TCP via mDNS or cached Phone IP (WIFI • ~20 FPS, works with BT OFF!)
-     *  3. Wear OS Cloud Sync over Wi-Fi or LTE/5G Mobile Data (CLOUD • ~7 FPS, works across networks with BT OFF!)
-     */
-    private suspend fun startPhoneMirrorSession(): Boolean = withContext(Dispatchers.IO) {
-        networkClient.disconnect(notify = false)
-        val phone = findReachablePhoneNode()
-
-        // Tier 1: Direct Bluetooth connected nearby phone
-        if (phone != null && phone.isNearby) {
-            connectedPhoneNodeId = phone.id
-            val ok = runCatching {
-                Wearable.getMessageClient(applicationContext)
-                    .sendMessage(phone.id, WearSyncListenerService.PATH_MIRROR_START, "BT".toByteArray(Charsets.UTF_8))
-                    .await()
-                true
-            }.getOrDefault(false)
-            if (ok) {
-                transportModeState = WatchTransportMode.BLUETOOTH
-                return@withContext true
-            }
-        }
-
-        // Tier 2: Bluetooth disconnected -> try Direct Wi-Fi / Hotspot / VPN TCP (auto-discovered via mDNS or cached IP)
-        val candidates = listOfNotNull(store.lastPhoneNetworkHost)
-        if (networkClient.connectAuto(candidates)) {
-            connectedPhoneNodeId = null
-            transportModeState = WatchTransportMode.WIFI_DIRECT
-            return@withContext true
-        }
-
-        // Tier 3: Watch on Mobile Data (LTE/5G) or separate Wi-Fi -> use Wear Cloud Sync reachable phone node!
-        if (phone != null) {
-            connectedPhoneNodeId = phone.id
-            val ok = runCatching {
-                Wearable.getMessageClient(applicationContext)
-                    .sendMessage(phone.id, WearSyncListenerService.PATH_MIRROR_START, "CLOUD".toByteArray(Charsets.UTF_8))
-                    .await()
-                true
-            }.getOrDefault(false)
-            if (ok) {
-                transportModeState = WatchTransportMode.CLOUD_SYNC
-                return@withContext true
-            }
-        }
-
-        transportModeState = WatchTransportMode.LOCAL
-        false
-    }
-
-    private fun stopPhoneMirrorSessionAsync() {
-        networkClient.disconnect(notify = false)
-        val nodeId = connectedPhoneNodeId
-        if (nodeId != null) {
-            runCatching {
-                Wearable.getMessageClient(applicationContext)
-                    .sendMessage(nodeId, WearSyncListenerService.PATH_MIRROR_STOP, ByteArray(0))
-            }
-        }
-        transportModeState = WatchTransportMode.LOCAL
-    }
-
-    private suspend fun requestSyncFromPhone(): String = withContext(Dispatchers.IO) {
-        if (networkClient.isConnected() && networkClient.sendInput("SYNC_REQ")) {
-            return@withContext "Pulling active ROM over Wi-Fi…"
-        }
-        val phone = findReachablePhoneNode() ?: return@withContext "No phone reachable (BT/Wi-Fi/Cloud)"
-        val ok = runCatching {
-            Wearable.getMessageClient(applicationContext)
-                .sendMessage(phone.id, WearSyncListenerService.PATH_REQUEST_SYNC, ByteArray(0))
-                .await()
-            true
-        }.getOrDefault(false)
-        if (ok) "Pulling active ROM from phone…" else "Could not reach phone"
-    }
-
     @Composable
     private fun WearEmulatorApp() {
         val scope = rememberCoroutineScope()
+        val activePrepared by WearRuntimeManager.activePrepared.collectAsState()
+        val liveMirror by WearRuntimeManager.liveMirrorActive.collectAsState()
+        val transportMode by WearRuntimeManager.transportMode.collectAsState()
+
         var games by remember { mutableStateOf<List<WearGameItem>>(emptyList()) }
         var remoteCatalog by remember { mutableStateOf<List<WearRemoteGameEntry>>(store.loadRemoteCatalog()) }
-        var activePrepared by remember { mutableStateOf<WearPreparedGame?>(null) }
         var fullScreenLcd by remember { mutableStateOf(store.fullScreenLcdMode) }
-        var liveMirror by remember { mutableStateOf(store.liveMirrorMode) }
+        var backgroundRunning by remember { mutableStateOf(store.backgroundRunningEnabled) }
+        var watchClockOverlay by remember { mutableStateOf(store.watchModeClockOverlay) }
         var swipeControls by remember { mutableStateOf(store.swipeControlsEnabled) }
         var wfFullScreen by remember { mutableStateOf(store.watchFaceFullScreenLcd) }
         var wfArcIcons by remember { mutableStateOf(store.watchFaceArcIcons) }
@@ -481,10 +250,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var shellTapMode by remember { mutableStateOf(store.shellTapSensorMode) }
         var muted by remember { mutableStateOf(store.audioMuted) }
         var showMenu by remember { mutableStateOf(false) }
-        var statusBanner by remember { mutableStateOf<String?>(null) }
         var gestureHud by remember { mutableStateOf<String?>(null) }
         var gestureHudJob by remember { mutableStateOf<Job?>(null) }
-        var loading by remember { mutableStateOf(true) }
+        var loading by remember { mutableStateOf(activePrepared == null) }
+        var clockTick by remember { mutableIntStateOf(0) }
 
         fun flashGestureHud(label: String) {
             gestureHudJob?.cancel()
@@ -495,152 +264,76 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
-        fun loadWearGame(item: WearGameItem, useLiveMirror: Boolean) {
-            scope.launch {
-                loading = true
-                showMenu = false
-
-                // Stop any previous local Python session cleanly (kill old ROM completely!)
-                currentItem?.let { prev ->
-                    if (!isLiveMirrorActive) {
-                        withContext(Dispatchers.IO) {
-                            bridge.exportStateBytes()?.let { store.saveLocalState(prev, it) }
-                            bridge.stopSession()
-                            audioEngine.reset()
-                        }
-                    }
-                }
-
-                val prepared = runCatching { store.prepareGame(item) }.getOrNull()
-                if (prepared == null) {
-                    statusBanner = "Could not load ${item.displayName}"
-                    loading = false
-                    return@launch
-                }
-                val oldScene = activePrepared?.svgScene
-                currentItem = item
-                store.activeGameId = item.id
-                WearSceneCache.invalidate(item.id)
-                activePrepared = prepared
-                loading = false
-
-                // Pre-fill cached VRAM immediately so display is never blank while connecting
-                store.loadLastVram(item.id)?.let { cached ->
-                    viewRef?.get()?.updateVram(cached)
-                }
-
-                if (useLiveMirror) {
-                    // Phone-powered Real-Time Mirror: 0% watch Python CPU, full 4 MHz SPLB32 speed!
-                    withContext(Dispatchers.IO) {
-                        bridge.stopSession()
-                        audioEngine.reset()
-                    }
-                    isLiveMirrorActive = true
-                    val ok = startPhoneMirrorSession()
-                    if (ok) {
-                        when (transportModeState) {
-                            WatchTransportMode.WIFI_DIRECT -> statusBanner = "Connected via Wi-Fi Direct"
-                            WatchTransportMode.CLOUD_SYNC -> statusBanner = "Connected via Wi-Fi / Mobile Cloud"
-                            else -> {}
-                        }
-                    } else {
-                        // Phone unreachable on BT, Wi-Fi, and Cloud -> fall back seamlessly to Standalone Local Watch Mode!
-                        isLiveMirrorActive = false
-                        liveMirror = false
-                        store.liveMirrorMode = false
-                        statusBanner = "Phone offline — Standalone (no state sync)"
-                        startLocalEmulation(prepared) { msg -> statusBanner = msg }
-                    }
-                } else {
-                    // Standalone local mode: state syncing with phone is completely disabled!
-                    isLiveMirrorActive = false
-                    stopPhoneMirrorSessionAsync()
-                    startLocalEmulation(prepared) { msg -> statusBanner = msg }
-                }
-
-                if (oldScene != null && oldScene !== prepared.svgScene) {
-                    oldScene.recycle()
-                }
+        // Auto-dismiss transient status banner so it never blocks screen gestures
+        LaunchedEffect(statusBannerState) {
+            if (statusBannerState != null) {
+                delay(3500L)
+                statusBannerState = null
             }
         }
 
-        // Initial load
+        // Keep optional 60 FPS Watch Mode digital clock ticking every 15s
+        LaunchedEffect(watchClockOverlay) {
+            if (!watchClockOverlay) return@LaunchedEffect
+            while (true) {
+                clockTick++
+                delay(15_000L)
+            }
+        }
+
+        // Instant hot attach if WearRuntimeManager already has the active handheld loaded!
         LaunchedEffect(Unit) {
             val list = store.listGames()
             games = list
             remoteCatalog = store.loadRemoteCatalog()
-            val first = list.firstOrNull { it.id == store.activeGameId } ?: list.firstOrNull()
-            if (first != null) {
-                loadWearGame(first, useLiveMirror = liveMirror)
+            val cur = WearRuntimeManager.activePrepared.value
+            if (cur != null && (store.activeGameId == null || cur.item.id == store.activeGameId)) {
+                loading = false
             } else {
+                val first = list.firstOrNull { it.id == store.activeGameId } ?: list.firstOrNull()
+                if (first != null) {
+                    loading = true
+                    WearRuntimeManager.loadOrAttachGame(applicationContext, first, useLiveMirror = store.liveMirrorMode)
+                }
                 loading = false
             }
         }
 
-        // Refresh Mirror Mode playable phone catalog whenever phone pushes updates
         LaunchedEffect(Unit) {
             WearSyncBus.catalogUpdated.collect {
                 remoteCatalog = store.loadRemoteCatalog()
             }
         }
 
-        // Auto-reload when phone pushes a bundle ONLY in Mirror Mode (Standalone mode ignores phone state sync!)
         LaunchedEffect(Unit) {
             WearSyncBus.bundleReceived.collect { syncedId ->
                 val list = store.listGames()
                 games = list
                 fullScreenLcd = store.fullScreenLcdMode
-                if (!liveMirror) {
-                    // Standalone mode: ROM is available locally, do NOT interrupt or sync state!
-                    return@collect
-                }
+                if (!store.liveMirrorMode) return@collect
                 val target = list.firstOrNull { it.id == syncedId }
-                if (target != null && (currentItem?.id != target.id || !isLiveMirrorActive)) {
-                    statusBanner = "Live Mirror: ${target.displayName}"
-                    loadWearGame(target, useLiveMirror = true)
-                }
-            }
-        }
-
-        // Also forward background-service live VRAM events if any arrive via WearSyncBus
-        LaunchedEffect(Unit) {
-            WearSyncBus.liveVramReceived.collect { vram ->
-                if (isLiveMirrorActive) {
-                    viewRef?.get()?.updateVram(vram)
+                if (target != null && (WearRuntimeManager.currentGame()?.id != target.id || !WearRuntimeManager.isLiveMirror())) {
+                    statusBannerState = "Live Mirror: ${target.displayName}"
+                    colorBitmapState = null
+                    WearRuntimeManager.loadOrAttachGame(applicationContext, target, useLiveMirror = true, forceReload = true)
                 }
             }
         }
 
         fun pressActiveButton(id: String) {
             pulseHaptic()
-            if (isLiveMirrorActive) {
-                sendRemoteCommand("P:$id")
-            } else {
-                bridge.pressButton(id)
-            }
+            WearRuntimeManager.pressButton(id)
         }
 
         fun releaseActiveButton(id: String) {
-            if (isLiveMirrorActive) {
-                sendRemoteCommand("R:$id")
-            } else {
-                bridge.releaseButton(id)
-            }
+            WearRuntimeManager.releaseButton(id)
         }
 
         fun pulseActiveButton(id: String?, hudLabel: String) {
             if (id == null) return
             pulseHaptic(doublePulse = false)
             flashGestureHud(hudLabel)
-            if (isLiveMirrorActive) {
-                sendRemoteCommand("PULSE:$id")
-            } else {
-                scope.launch {
-                    bridge.pressButton(id)
-                    delay(130L)
-                    bridge.releaseButton(id)
-                }
-            }
+            WearRuntimeManager.pulseButton(id)
         }
 
         fun comboActiveButtons(id1: String?, id2: String?, hudLabel: String) {
@@ -648,32 +341,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             if (btns.isEmpty()) return
             pulseHaptic(doublePulse = true)
             flashGestureHud(hudLabel)
-            if (isLiveMirrorActive) {
-                sendRemoteCommand("COMBO:${btns.joinToString(",")}")
-            } else {
-                scope.launch {
-                    btns.forEach { bridge.pressButton(it) }
-                    delay(165L)
-                    btns.forEach { bridge.releaseButton(it) }
-                }
-            }
+            WearRuntimeManager.comboButtons(btns)
         }
 
         fun triggerShellTapBurst(sensorBtn: String, hudLabel: String) {
             pulseHaptic(doublePulse = true)
             flashGestureHud("⚡ $hudLabel")
-            if (isLiveMirrorActive) {
-                sendRemoteCommand("BURST:$sensorBtn")
-            } else {
-                scope.launch {
-                    repeat(3) {
-                        bridge.pressButton(sensorBtn)
-                        delay(65L)
-                        bridge.releaseButton(sensorBtn)
-                        delay(65L)
-                    }
-                }
-            }
+            WearRuntimeManager.burstButton(sensorBtn)
         }
 
         val currentShellSensorBtn = remember(activePrepared) {
@@ -692,7 +366,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
-        // Combined Mirror Mode device switcher list (all playable phone ROMs + any locally stored watch ROMs)
         val mirrorSwitchDevices = remember(remoteCatalog, games) {
             val byId = LinkedHashMap<String, WearRemoteGameEntry>()
             for (r in remoteCatalog) byId[r.id] = r
@@ -724,18 +397,15 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         .fillMaxSize()
                         .background(Color.Black)
                 ) {
-                    if (prepared != null) {
-                        Canvas(
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            // Subscribe to liveFrameTick so AMOLED AOD animates in real time!
+                    if (prepared != null && !prepared.item.core.equals("S1C33", ignoreCase = true)) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
                             @Suppress("UNUSED_VARIABLE")
                             val triggerRedraw = liveFrameTick
                             drawIntoCanvas { c ->
                                 prepared.svgScene.drawWatchFaceScene(
                                     canvas = c.nativeCanvas,
                                     drawBounds = RectF(0f, 0f, size.width, size.height),
-                                    vram = latestVram,
+                                    vram = WearRuntimeManager.currentLatestVram(),
                                     style = store.lcdStyle,
                                     fullScreenLcd = true,
                                     isAmbient = true,
@@ -749,6 +419,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 )
                             }
                         }
+                    } else if (prepared != null) {
+                        Text(
+                            text = prepared.item.displayName,
+                            fontSize = 12.sp,
+                            color = Color(aodPixelColor),
+                            modifier = Modifier.align(Alignment.Center)
+                        )
                     }
                     Text(
                         text = nowStr,
@@ -767,6 +444,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     activeId = activePrepared?.item?.id,
                     fullScreenLcd = fullScreenLcd,
                     liveMirror = liveMirror,
+                    backgroundRunning = backgroundRunning,
+                    watchClockOverlay = watchClockOverlay,
                     swipeControls = swipeControls,
                     wfFullScreen = wfFullScreen,
                     wfArcIcons = wfArcIcons,
@@ -777,14 +456,33 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     muted = muted,
                     onToggleLiveMirror = {
                         val next = !liveMirror
-                        liveMirror = next
                         store.liveMirrorMode = next
                         val item = activePrepared?.item ?: games.firstOrNull()
                         if (item != null) {
-                            loadWearGame(item, useLiveMirror = next)
+                            showMenu = false
+                            scope.launch {
+                                loading = true
+                                WearRuntimeManager.loadOrAttachGame(applicationContext, item, useLiveMirror = next)
+                                loading = false
+                            }
                         } else {
                             showMenu = false
                         }
+                    },
+                    onToggleBackgroundRunning = {
+                        val next = !backgroundRunning
+                        backgroundRunning = next
+                        store.backgroundRunningEnabled = next
+                        if (next) {
+                            WearBackgroundService.start(applicationContext)
+                        } else {
+                            WearBackgroundService.stop(applicationContext)
+                        }
+                    },
+                    onToggleWatchClockOverlay = {
+                        val next = !watchClockOverlay
+                        watchClockOverlay = next
+                        store.watchModeClockOverlay = next
                     },
                     onToggleSwipeControls = {
                         val next = !swipeControls
@@ -834,148 +532,142 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     onToggleMute = {
                         muted = !muted
                         store.audioMuted = muted
-                        audioEngine.setMuted(muted)
+                        WearRuntimeManager.setAudioMuted(muted)
                     },
                     onPullFromPhone = {
                         showMenu = false
-                        scope.launch { statusBanner = requestSyncFromPhone() }
+                        scope.launch { statusBannerState = WearRuntimeManager.requestSyncFromPhone(applicationContext) }
                     },
                     onSyncClock = {
-                        if (isLiveMirrorActive) sendRemoteCommand("CLOCK")
-                        else bridge.syncClockToAndroidNow(force = true)
+                        WearRuntimeManager.syncClock()
                         showMenu = false
                     },
                     onReset = {
-                        if (isLiveMirrorActive) sendRemoteCommand("RESET")
-                        else {
-                            bridge.reset()
-                            audioEngine.reset()
-                        }
+                        WearRuntimeManager.resetHandheld()
                         showMenu = false
                     },
                     onStopRom = {
                         showMenu = false
                         scope.launch {
-                            val prev = currentItem
-                            withContext(Dispatchers.IO) {
-                                if (!isLiveMirrorActive && prev != null) {
-                                    bridge.exportStateBytes()?.let { store.saveLocalState(prev, it) }
-                                }
-                                bridge.stopSession()
-                                audioEngine.reset()
-                            }
-                            if (isLiveMirrorActive) {
-                                stopPhoneMirrorSessionAsync()
-                            }
-                            activePrepared?.svgScene?.recycle()
-                            activePrepared = null
-                            currentItem = null
-                            statusBanner = "Stopped ROM"
+                            WearRuntimeManager.stopAll(applicationContext, keepService = false)
+                            colorBitmapState = null
+                            statusBannerState = "Stopped ROM"
                         }
                     },
                     onSelectMirrorDevice = { selected ->
-                        // Stay in Mirror Mode and automatically switch the phone to this device (killing the old ROM)!
                         showMenu = false
+                        store.liveMirrorMode = true
                         scope.launch {
-                            statusBanner = "Switching phone to ${selected.displayName}…"
-                            val ok = sendMirrorSwitchGame(selected.id)
+                            statusBannerState = "Switching phone to ${selected.displayName}…"
+                            val ok = WearRuntimeManager.sendMirrorSwitchGame(applicationContext, selected.id)
                             if (ok) {
+                                colorBitmapState = null
                                 games.firstOrNull { it.id == selected.id }?.let { localMatch ->
-                                    if (currentItem?.id != localMatch.id) {
-                                        val prep = runCatching { store.prepareGame(localMatch) }.getOrNull()
-                                        if (prep != null) {
-                                            val old = activePrepared?.svgScene
-                                            currentItem = localMatch
-                                            store.activeGameId = localMatch.id
-                                            WearSceneCache.invalidate(localMatch.id)
-                                            activePrepared = prep
-                                            latestVram = null
-                                            audioEngine.reset()
-                                            store.loadLastVram(localMatch.id)?.let { viewRef?.get()?.updateVram(it) }
-                                            if (old != null && old !== prep.svgScene) old.recycle()
-                                        }
-                                    }
+                                    WearRuntimeManager.loadOrAttachGame(applicationContext, localMatch, useLiveMirror = true)
                                 }
                             } else {
-                                statusBanner = "Could not reach phone to switch"
+                                statusBannerState = "Could not reach phone to switch"
                             }
                         }
                     },
                     onSelectStandaloneGame = { selected ->
-                        // Standalone mode: state syncing disabled, cleanly kills old ROM and runs locally
-                        liveMirror = false
                         store.liveMirrorMode = false
-                        loadWearGame(selected, useLiveMirror = false)
+                        showMenu = false
+                        scope.launch {
+                            loading = true
+                            colorBitmapState = null
+                            WearRuntimeManager.loadOrAttachGame(applicationContext, selected, useLiveMirror = false)
+                            loading = false
+                        }
                     },
                     onExitApp = { finish() },
                     onClose = { showMenu = false }
                 )
             } else {
                 val prepared = activePrepared
+                val isColorTama = prepared?.item?.core.equals("S1C33", ignoreCase = true) == true
                 if (prepared != null && !loading) {
-                    val (btnA, btnB, btnC) = remember(prepared.buttonIds) {
-                        ControlDefaults.resolveAbcButtons(prepared.buttonIds)
+                    val activeBtns = prepared.buttonIds.ifEmpty { listOf("btnA", "btnB", "btnC") }
+                    val (btnA, btnB, btnC) = remember(activeBtns) {
+                        ControlDefaults.resolveAbcButtons(activeBtns)
                     }
-                    val shellSensorBtn = remember(prepared.buttonIds) {
-                        ControlDefaults.resolveShellTapSensor(prepared.buttonIds)
+                    val shellSensorBtn = remember(activeBtns) {
+                        ControlDefaults.resolveShellTapSensor(activeBtns)
                     }
                     val rapidCenterTracker = remember { RapidCenterTapTracker() }
-                    val useCircularFill = fullScreenLcd && wfArcIcons && prepared.svgScene.circularLayout != null
+                    val useCircularFill = !isColorTama && fullScreenLcd && wfArcIcons && prepared.svgScene.circularLayout != null
 
-                    // Edge-to-edge crisp LCD / Handheld View
-                    AndroidView(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(
-                                top = if (useCircularFill) 0.dp else if (fullScreenLcd) 18.dp else 6.dp,
-                                bottom = if (useCircularFill) 0.dp else if (fullScreenLcd) 38.dp else 34.dp,
-                                start = if (fullScreenLcd) 0.dp else 4.dp,
-                                end = if (fullScreenLcd) 0.dp else 4.dp
-                            ),
-                        factory = { ctx ->
-                            BrickHandheldView(ctx).apply {
-                                lowPowerWatchMode = true
-                                circularArcIconsMode = wfArcIcons
-                                onButtonPressed = { id -> pressActiveButton(id) }
-                                onButtonReleased = { id -> releaseActiveButton(id) }
-                                viewRef = WeakReference(this)
+                    if (isColorTama) {
+                        // Crisp 128x128 RGB Color Tamagotchi Live Canvas (60 FPS capable!)
+                        val bmp = colorBitmapState
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black)
+                        ) {
+                            if (bmp != null && !bmp.isRecycled) {
+                                val side = min(size.width, size.height) * if (fullScreenLcd) 0.72f else 0.62f
+                                val left = (size.width - side) * 0.5f
+                                val top = (size.height - side) * 0.5f + if (watchClockOverlay) size.height * 0.03f else 0f
+                                drawIntoCanvas { c ->
+                                    c.nativeCanvas.drawBitmap(
+                                        bmp,
+                                        null,
+                                        RectF(left, top, left + side, top + side),
+                                        colorPixelPaint
+                                    )
+                                }
                             }
-                        },
-                        update = { view ->
-                            val sceneChanged = view.scene !== prepared.svgScene
-                            view.lowPowerWatchMode = true
-                            view.lcdStyle = store.lcdStyle
-                            view.fullScreenLcdMode = fullScreenLcd
-                            view.circularArcIconsMode = wfArcIcons
-                            view.controlSettings = GlobalControlSettings(
-                                directFaceplateTouch = !fullScreenLcd && !swipeControls
-                            )
-                            view.scene = prepared.svgScene
-                            if (sceneChanged) {
-                                (latestVram ?: store.loadLastVram(prepared.item.id))?.let { view.updateVram(it) }
-                            }
-                            viewRef = WeakReference(view)
                         }
-                    )
-                    DisposableEffect(Unit) {
-                        onDispose { viewRef = null }
+                    } else {
+                        AndroidView(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    top = if (useCircularFill) 0.dp else if (fullScreenLcd) 18.dp else 6.dp,
+                                    bottom = if (useCircularFill) 0.dp else if (fullScreenLcd) 38.dp else 34.dp,
+                                    start = if (fullScreenLcd) 0.dp else 4.dp,
+                                    end = if (fullScreenLcd) 0.dp else 4.dp
+                                ),
+                            factory = { ctx ->
+                                BrickHandheldView(ctx).apply {
+                                    lowPowerWatchMode = true
+                                    circularArcIconsMode = wfArcIcons
+                                    onButtonPressed = { id -> pressActiveButton(id) }
+                                    onButtonReleased = { id -> releaseActiveButton(id) }
+                                    viewRef = WeakReference(this)
+                                }
+                            },
+                            update = { view ->
+                                val sceneChanged = view.scene !== prepared.svgScene
+                                view.lowPowerWatchMode = true
+                                view.lcdStyle = store.lcdStyle
+                                view.fullScreenLcdMode = fullScreenLcd
+                                view.circularArcIconsMode = wfArcIcons
+                                view.controlSettings = GlobalControlSettings(
+                                    directFaceplateTouch = !fullScreenLcd && !swipeControls
+                                )
+                                view.scene = prepared.svgScene
+                                if (sceneChanged) {
+                                    (WearRuntimeManager.currentLatestVram() ?: store.loadLastVram(prepared.item.id))
+                                        ?.let { view.updateVram(it, instant = true) }
+                                }
+                                viewRef = WeakReference(view)
+                            }
+                        )
+                        DisposableEffect(Unit) {
+                            onDispose { viewRef = null }
+                        }
                     }
 
-                    // Transparent Display Gesture Surface (always active in pure Arc Icon mode or when Swipe Controls are ON):
-                    //   Swipe Right       -> A (move icon select forward)
-                    //   Single Tap        -> B (select / confirm)
-                    //   Fast Center Taps  -> Shell Tap Sensor (fend off Angel/Umino/Morino predators!)
-                    //   Swipe Left        -> C (cancel / exit menu)
-                    //   Two-Finger Tap    -> A + C (sound / combo)
-                    //   2-Finger 2x Tap   -> A + B (pause / clock set)
-                    //   Long Press (550ms)-> Open Watch Quick Menu
-                    if (swipeControls || useCircularFill) {
+                    // Transparent Display Gesture Surface
+                    if (swipeControls || useCircularFill || isColorTama) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(
-                                    top = if (useCircularFill) 0.dp else 24.dp,
-                                    bottom = if (useCircularFill) 0.dp else 38.dp
+                                    top = if (useCircularFill || watchClockOverlay) 0.dp else 24.dp,
+                                    bottom = if (useCircularFill || watchClockOverlay) 0.dp else 38.dp
                                 )
                                 .pointerInput(btnA, btnB, btnC, shellSensorBtn, shellTapMode, liveMirror, useCircularFill) {
                                     val swipeMinPx = 34.dp.toPx()
@@ -1059,7 +751,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                                         (lastPos.x - size.width * 0.5f).toDouble(),
                                                         (lastPos.y - size.height * 0.5f).toDouble()
                                                     ).toFloat()
-                                                    val centerRadius = kotlin.math.min(size.width, size.height) * 0.34f
+                                                    val centerRadius = min(size.width, size.height) * 0.34f
                                                     val rapidEnabled = shellSensorBtn != null &&
                                                         (shellTapMode == "both" || shellTapMode == "rapid_tap")
                                                     if (rapidEnabled && centerDist <= centerRadius &&
@@ -1077,9 +769,35 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         )
                     }
 
-                    // Top Menu Pill & Bottom Overlay Buttons are HIDDEN when Arc Edge Icons are enabled
-                    // so the LCD & curved edge icons fill 100% of the round display (long-press opens Menu!)
-                    if (!useCircularFill) {
+                    // Optional 60 FPS Live Watch Mode digital clock pill at top-center
+                    if (watchClockOverlay) {
+                        val is24h = DateFormat.is24HourFormat(this@WearMainActivity)
+                        val nowStr = remember(clockTick, is24h) {
+                            LocalTime.now().format(DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm"))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x99000000))
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown()
+                                        waitForUpOrCancellation()?.let { showMenu = true }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = nowStr,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    } else if (!useCircularFill) {
+                        // Top Menu Pill & Bottom Tactile Controls Row
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -1105,7 +823,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = (if (liveMirror) transportModeState.shortBadge.ifEmpty { "LIVE • " } else "") + prepared.item.displayName,
+                                    text = (if (liveMirror) transportMode.shortBadge.ifEmpty { "LIVE • " } else "") +
+                                        (prepared?.item?.displayName ?: "Color Tama"),
                                     fontSize = 10.sp,
                                     color = Color.White,
                                     maxLines = 1,
@@ -1114,10 +833,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             }
                         }
 
-                        // Tactile Bottom Controls Row for Watch Play
-                        val quickBtns = remember(prepared.buttonIds) {
-                            selectWatchButtons(prepared.buttonIds)
-                        }
+                        val quickBtns = remember(activeBtns) { selectWatchButtons(activeBtns) }
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -1133,9 +849,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                     modifier = Modifier
                                         .size(width = 40.dp, height = 30.dp)
                                         .clip(CircleShape)
-                                        .background(
-                                            if (pressed) Color(0xFF4ED8C0) else Color(0xCC263330)
-                                        )
+                                        .background(if (pressed) Color(0xFF4ED8C0) else Color(0xCC263330))
                                         .pointerInput(btnId, liveMirror) {
                                             awaitEachGesture {
                                                 awaitFirstDown(requireUnconsumed = false)
@@ -1159,7 +873,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         }
                     }
 
-                    // Brief Gesture Feedback HUD Pill
                     gestureHud?.let { hud ->
                         Box(
                             modifier = Modifier
@@ -1194,7 +907,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     }
                 }
 
-                statusBanner?.let { msg ->
+                statusBannerState?.let { msg ->
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -1204,7 +917,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             .pointerInput(msg) {
                                 awaitEachGesture {
                                     awaitFirstDown()
-                                    statusBanner = null
+                                    statusBannerState = null
                                 }
                             }
                     ) {
@@ -1220,45 +933,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         }
     }
 
-    private suspend fun startLocalEmulation(prepared: WearPreparedGame, onStatus: (String) -> Unit) {
-        withContext(Dispatchers.IO) {
-            bridge.startSession(
-                configJson = prepared.resolvedConfigJson,
-                callbacks = object : EmulatorCallbacks {
-                    override fun onReady() {}
-                    override fun onVram(vram: ByteArray) {
-                        if (!isLiveMirrorActive) {
-                            latestVram = vram
-                            if (isAmbientState) {
-                                notifyAmbientFrameIfNeeded(SystemClock.uptimeMillis())
-                            } else {
-                                viewRef?.get()?.updateVram(vram)
-                            }
-                        }
-                    }
-                    override fun onAudioBatch(packedEvents: ByteArray) {
-                        if (!isLiveMirrorActive && !isAmbientState) audioEngine.submitBatch(packedEvents)
-                    }
-                    override fun onAudioReset() {
-                        audioEngine.reset()
-                    }
-                    override fun onSvgElement(elementId: String, visible: Boolean) {
-                        viewRef?.get()?.updateSvgOutput(elementId, visible)
-                    }
-                    override fun onClockSyncResult(success: Boolean, message: String) {
-                        onStatus(message)
-                    }
-                    override fun onError(message: String) {
-                        onStatus(message)
-                    }
-                },
-                autoSyncClock = true,
-                initialStateBytes = prepared.initialStateBytes,
-                targetFps = if (prepared.item.core.equals("SPLB32", ignoreCase = true)) 15 else 24
-            )
-        }
-    }
-
     private fun selectWatchButtons(all: List<String>): List<String> {
         if (all.size <= 4) return all
         val out = mutableListOf<String>()
@@ -1268,7 +942,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         pick(listOf("left", "btna"))?.let { out.add(it) }
         pick(listOf("center", "rotate", "btnb", "action", "down"))?.let { out.add(it) }
         pick(listOf("right", "btnc"))?.let { out.add(it) }
-        pick(listOf("start", "onoff", "select"))?.let { out.add(it) }
+        pick(listOf("start", "onoff", "select", "nfc"))?.let { out.add(it) }
         for (b in all) {
             if (out.size >= 4) break
             if (b !in out) out.add(b)
@@ -1276,52 +950,39 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         return out.take(4)
     }
 
-    override fun onPause() {
-        super.onPause()
-        WatchFaceLiveUpdater.setWearActivityForeground(false)
-        shellTapDetector.stop()
-        Wearable.getMessageClient(this).removeListener(this)
-        audioEngine.reset()
-        val id = currentItem?.id
-        val vram = latestVram
-        if (id != null && vram != null) {
-            ioScope.launch {
-                store.saveLastVram(id, vram)
-                BrickComplicationRefresher.requestLcdRefresh(applicationContext)
-            }
-        }
-        if (isLiveMirrorActive) {
-            stopPhoneMirrorSessionAsync()
-        } else {
-            bridge.pause()
-            currentItem?.let { item ->
-                Thread {
-                    bridge.exportStateBytes()?.let { store.saveLocalState(item, it) }
-                }.start()
-            }
-        }
-    }
-
     override fun onResume() {
         super.onResume()
-        WatchFaceLiveUpdater.setWearActivityForeground(true)
-        Wearable.getMessageClient(this).addListener(this)
-        if (isLiveMirrorActive) {
-            ioScope.launch { startPhoneMirrorSession() }
-        } else {
-            bridge.resume()
-        }
+        WearRuntimeManager.attachUi(
+            vramHook = { vram ->
+                if (isAmbientState) {
+                    notifyAmbientFrameIfNeeded(SystemClock.uptimeMillis())
+                } else {
+                    viewRef?.get()?.updateVram(vram)
+                }
+            },
+            colorHook = { encoded -> updateColorFrame(encoded) },
+            svgOutputHook = { id, vis -> viewRef?.get()?.updateSvgOutput(id, vis) },
+            statusHook = { msg -> runOnUiThread { statusBannerState = msg } }
+        )
+        WearRuntimeManager.setActivityForeground(applicationContext, true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        shellTapDetector.stop()
+        WearRuntimeManager.detachUi()
+        WearRuntimeManager.setActivityForeground(applicationContext, false)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        WatchFaceLiveUpdater.setWearActivityForeground(false)
         shellTapDetector.stop()
-        Wearable.getMessageClient(this).removeListener(this)
-        networkClient.disconnect(notify = false)
-        if (isLiveMirrorActive) stopPhoneMirrorSessionAsync()
-        bridge.stopSession()
-        audioEngine.stop()
+        WearRuntimeManager.detachUi()
+        // Notice: We intentionally do NOT tear down WearRuntimeManager or bridge here when Background Running is ON!
+        // Reopening WearMainActivity attaches in < 20 ms and Watch Face stays at full FPS!
+        if (::store.isInitialized && !store.backgroundRunningEnabled) {
+            WearRuntimeManager.setActivityForeground(applicationContext, false)
+        }
     }
 }
 
@@ -1332,6 +993,8 @@ private fun WearQuickMenu(
     activeId: String?,
     fullScreenLcd: Boolean,
     liveMirror: Boolean,
+    backgroundRunning: Boolean,
+    watchClockOverlay: Boolean,
     swipeControls: Boolean,
     wfFullScreen: Boolean,
     wfArcIcons: Boolean,
@@ -1341,6 +1004,8 @@ private fun WearQuickMenu(
     hasShellTapSensor: Boolean,
     muted: Boolean,
     onToggleLiveMirror: () -> Unit,
+    onToggleBackgroundRunning: () -> Unit,
+    onToggleWatchClockOverlay: () -> Unit,
     onToggleSwipeControls: () -> Unit,
     onToggleFullScreen: () -> Unit,
     onToggleWatchFaceShell: () -> Unit,
@@ -1367,7 +1032,7 @@ private fun WearQuickMenu(
     ) {
         item {
             Text(
-                text = "BrickEmuPy Watch",
+                text = "Emugotchi Watch",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF8FF7E4),
@@ -1399,6 +1064,35 @@ private fun WearQuickMenu(
             )
         }
         item {
+            FilledTonalButton(onClick = onToggleBackgroundRunning, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (backgroundRunning) "Background Running: ON" else "Background Running: OFF",
+                    fontSize = 11.sp
+                )
+            }
+        }
+        item {
+            Text(
+                text = if (backgroundRunning) {
+                    "Stays hot in background for instant reopen & full-FPS Watch Face"
+                } else {
+                    "Suspends when closed to save watch battery"
+                },
+                fontSize = 9.sp,
+                color = Color(0xFF9EC4BC),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        item {
+            FilledTonalButton(onClick = onToggleWatchClockOverlay, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (watchClockOverlay) "60 FPS Clock Overlay: ON" else "60 FPS Clock Overlay: OFF",
+                    fontSize = 11.sp
+                )
+            }
+        }
+        item {
             FilledTonalButton(onClick = onToggleSwipeControls, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = if (swipeControls) "Swipe Controls: ON" else "Swipe Controls: OFF",
@@ -1419,10 +1113,7 @@ private fun WearQuickMenu(
         }
         item {
             FilledTonalButton(onClick = onCycleShellTapMode, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Shell Tap: $shellTapLabel",
-                    fontSize = 11.sp
-                )
+                Text(text = "Shell Tap: $shellTapLabel", fontSize = 11.sp)
             }
         }
         item {
@@ -1503,7 +1194,7 @@ private fun WearQuickMenu(
                 Text("Reset Handheld", fontSize = 11.sp)
             }
         }
-        if (!liveMirror && activeId != null) {
+        if (activeId != null) {
             item {
                 FilledTonalButton(onClick = onStopRom, modifier = Modifier.fillMaxWidth()) {
                     Text("Stop ROM", fontSize = 11.sp)

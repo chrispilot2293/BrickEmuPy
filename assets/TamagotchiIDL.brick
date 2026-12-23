@@ -1,0 +1,33 @@
+{
+    "id": "c0100005-51c3-4a05-9005-000000000005",
+    "core": "S1C33",
+    "clock": 20000000,
+    "face_path": "./assets/TamagotchiIDL.svg",
+    "credits": "Color Tamagotchi core powered by maragotchi/tamaemu (GPL-3.0)",
+    "mask_options": {
+        "rom_path": "./assets/TamagotchiIDL.bin",
+        "tamaemu_device": "idl"
+    },
+    "buttons": {
+        "btnA": {
+            "hot_keys": [
+                65
+            ]
+        },
+        "btnB": {
+            "hot_keys": [
+                83
+            ]
+        },
+        "btnC": {
+            "hot_keys": [
+                68
+            ]
+        }
+    },
+    "display": {
+        "motion_blur": 0.0,
+        "ghost_segments": 0.0,
+        "shadow": 0
+    }
+}

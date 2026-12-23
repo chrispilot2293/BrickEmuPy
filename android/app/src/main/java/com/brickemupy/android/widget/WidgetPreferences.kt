@@ -30,7 +30,7 @@ object WidgetPreferences {
     fun load(context: Context, appWidgetId: Int): BrickWidgetConfig? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val gameId = prefs.getString("w_${appWidgetId}_gameId", null) ?: return null
-        val title = prefs.getString("w_${appWidgetId}_title", "BrickEmuPy") ?: "BrickEmuPy"
+        val title = prefs.getString("w_${appWidgetId}_title", "Emugotchi") ?: "Emugotchi"
         val fullLcd = prefs.getBoolean("w_${appWidgetId}_fullLcd", false)
         val quickBtns = prefs.getBoolean("w_${appWidgetId}_quickBtns", true)
         val frameless = prefs.getBoolean("w_${appWidgetId}_frameless", false)

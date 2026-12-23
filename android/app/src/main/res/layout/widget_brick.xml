@@ -22,7 +22,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="BrickEmuPy"
+            android:text="Emugotchi"
             android:textColor="#E7F5F1"
             android:textSize="12sp"
             android:textStyle="bold" />

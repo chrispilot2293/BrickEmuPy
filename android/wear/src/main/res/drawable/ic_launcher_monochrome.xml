@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.78"
+        android:scaleY="0.78">
+        <!-- Material You monochrome egg silhouette with spotted cutout -->
+        <path
+            android:fillColor="#FF000000"
+            android:fillType="evenOdd"
+            android:pathData="M256,84 C334,84 392,192 392,292 C392,378 334,428 256,428 C178,428 120,378 120,292 C120,192 178,84 256,84 Z M256,216 C286,216 306,242 304,270 C302,300 282,318 254,318 C226,318 208,298 210,268 C212,238 228,216 256,216 Z" />
+    </group>
+</vector>

@@ -61,12 +61,34 @@ object WearLiveVramCache {
     fun nextFrameSeq(): Long = frameSeq.incrementAndGet()
 }
 
+/**
+ * Lock-free in-memory cache of the latest 128x128 Color Tamagotchi JPEG/PNG frame bytes per handheld
+ * so both WearMainActivity and BrickLcdComplicationService render full-color frames at maximum FPS.
+ */
+object WearLiveColorCache {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    fun put(gameId: String, encodedFrame: ByteArray) {
+        map[gameId] = encodedFrame.copyOf()
+        WearLiveVramCache.nextFrameSeq()
+    }
+
+    fun get(gameId: String): ByteArray? = map[gameId]
+
+    fun clear(gameId: String? = null) {
+        if (gameId == null) map.clear() else map.remove(gameId)
+    }
+}
+
 object WearSyncBus {
     private val _bundleReceived = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val bundleReceived: SharedFlow<String> = _bundleReceived.asSharedFlow()
 
-    private val _liveVramReceived = MutableSharedFlow<ByteArray>(extraBufferCapacity = 8)
+    private val _liveVramReceived = MutableSharedFlow<ByteArray>(extraBufferCapacity = 16)
     val liveVramReceived: SharedFlow<ByteArray> = _liveVramReceived.asSharedFlow()
+
+    private val _liveColorReceived = MutableSharedFlow<ByteArray>(extraBufferCapacity = 8)
+    val liveColorReceived: SharedFlow<ByteArray> = _liveColorReceived.asSharedFlow()
 
     private val _catalogUpdated = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
     val catalogUpdated: SharedFlow<Unit> = _catalogUpdated.asSharedFlow()
@@ -77,6 +99,10 @@ object WearSyncBus {
 
     fun notifyLiveVram(vram: ByteArray) {
         _liveVramReceived.tryEmit(vram)
+    }
+
+    fun notifyLiveColor(encodedFrame: ByteArray) {
+        _liveColorReceived.tryEmit(encodedFrame)
     }
 
     fun notifyCatalogUpdated() {
@@ -115,6 +141,21 @@ class WearSyncedStore(private val context: Context) {
     var watchFaceFillCircle: Boolean
         get() = prefs.getBoolean("wf_fill_circle", true)
         set(value) = prefs.edit().putBoolean("wf_fill_circle", value).apply()
+
+    /**
+     * Keeps the Wear OS emulator & live phone mirror hot in the background via WearBackgroundService
+     * for instant reopen (< 20 ms) and full-FPS Watch Face updates while the screen is awake.
+     */
+    var backgroundRunningEnabled: Boolean
+        get() = prefs.getBoolean("background_running_enabled", true)
+        set(value) = prefs.edit().putBoolean("background_running_enabled", value).apply()
+
+    /**
+     * Shows a subtle digital clock overlay at top-center inside the 60 FPS Wear OS app (Watch Face Mode).
+     */
+    var watchModeClockOverlay: Boolean
+        get() = prefs.getBoolean("watch_mode_clock_overlay", false)
+        set(value) = prefs.edit().putBoolean("watch_mode_clock_overlay", value).apply()
 
     /**
      * Keeps inverted AMOLED Always-On Display refreshing live in real time (~3 FPS) while dimmed.

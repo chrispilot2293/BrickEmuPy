@@ -160,7 +160,7 @@ fun PlayScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = uiState.activeGame?.displayName ?: "BrickEmuPy",
+                            text = uiState.activeGame?.displayName ?: "Emugotchi",
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

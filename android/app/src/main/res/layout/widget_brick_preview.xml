@@ -17,7 +17,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:text="BrickEmuPy Handheld"
+        android:text="Emugotchi Handheld"
         android:textColor="#E7F5F1"
         android:textSize="14sp"
         android:textStyle="bold" />

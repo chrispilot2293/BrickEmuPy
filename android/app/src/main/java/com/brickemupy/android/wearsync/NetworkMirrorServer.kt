@@ -35,6 +35,7 @@ object NetworkMirrorServer {
     const val TYPE_AUDIO_RESET: Byte = 0x03
     const val TYPE_BUNDLE: Byte = 0x04
     const val TYPE_CATALOG: Byte = 0x05
+    const val TYPE_COLOR_FRAME: Byte = 0x06
     const val TYPE_INPUT: Byte = 0x10
     const val TYPE_PING: Byte = 0x7F
     const val TYPE_PONG: Byte = 0x7E
@@ -52,9 +53,9 @@ object NetworkMirrorServer {
 
         fun enqueue(type: Byte, payload: ByteArray) {
             if (!alive.get()) return
-            if (type == TYPE_VRAM) {
-                // Drop older queued VRAM frames so watch always renders the freshest frame
-                queue.removeIf { it.first == TYPE_VRAM }
+            if (type == TYPE_VRAM || type == TYPE_COLOR_FRAME) {
+                // Drop older queued display frames so watch always renders the freshest frame
+                queue.removeIf { it.first == type }
             }
             if (!queue.offer(type to payload)) {
                 queue.poll()
@@ -231,6 +232,11 @@ object NetworkMirrorServer {
     fun broadcastVram(vram: ByteArray) {
         if (clients.isEmpty()) return
         for (c in clients) c.enqueue(TYPE_VRAM, vram)
+    }
+
+    fun broadcastColorFrame(encodedFrame: ByteArray) {
+        if (clients.isEmpty() || encodedFrame.isEmpty()) return
+        for (c in clients) c.enqueue(TYPE_COLOR_FRAME, encodedFrame)
     }
 
     fun broadcastAudio(encodedWireBytes: ByteArray) {

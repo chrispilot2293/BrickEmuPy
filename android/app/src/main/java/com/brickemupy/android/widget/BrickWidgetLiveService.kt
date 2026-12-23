@@ -26,6 +26,8 @@ import com.brickemupy.android.data.SettingsStore
 import com.brickemupy.android.emulation.AudioEngine
 import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.emulation.EmulatorCallbacks
+import com.brickemupy.android.emulation.TamaColorCallbacks
+import com.brickemupy.android.emulation.TamaColorSession
 import com.brickemupy.android.model.LcdStyleConfig
 import com.brickemupy.android.renderer.BrickSvgScene
 import com.brickemupy.android.wearsync.PhoneWearMirrorHub
@@ -46,7 +48,8 @@ import java.util.concurrent.atomic.AtomicLong
  * Streamlined Real-Time Home Screen Widget Service:
  *  - Drives continuous live LCD updates (~6.5 FPS, deduplicated via lastPushedVram) & 44.1 kHz audio
  *    using single-layout partiallyUpdateAppWidget() so BroadcastReceiver button PendingIntents NEVER break.
- *  - COMPLETELY tears down all widget Python CPU & AudioEngine threads whenever MainActivity is in
+ *  - Supports BOTH classic BrickEmuPy Python cores AND native-C S1C33 Color Tamagotchis!
+ *  - COMPLETELY tears down all widget CPU & AudioEngine threads whenever MainActivity is in
  *    the foreground or PhoneWearMirrorService is active, protected by a Mutex so there is ZERO
  *    CPython GIL contention, ZERO competing AudioTrack threads, and ZERO main-app lag!
  */
@@ -190,9 +193,11 @@ class BrickWidgetLiveService : Service() {
         val appWidgetId: Int,
         val gameId: String,
         val gameTitle: String,
+        val isColor: Boolean,
         val config: BrickWidgetConfig,
         val scene: BrickSvgScene,
         val bridge: EmulatorBridge,
+        val colorSession: TamaColorSession?,
         val audioEngine: AudioEngine,
         var lcdStyle: LcdStyleConfig,
         @Volatile var bmpW: Int,
@@ -336,11 +341,11 @@ class BrickWidgetLiveService : Service() {
      * background threads compete with MainActivity or waste battery while screen is off.
      */
     private fun yieldCompletelyForForeground() {
-        // Instantly mute & signal Python threads to stop even before mutex acquisition
+        // Instantly mute & signal threads to stop even before mutex acquisition
         for (rt in runtimes.values) {
             rt.audioEngine.setMuted(true)
             rt.audioEngine.reset()
-            rt.bridge.pause()
+            if (rt.isColor) rt.colorSession?.pause() else rt.bridge.pause()
         }
         updateWakeLock()
         scope.launch {
@@ -371,12 +376,18 @@ class BrickWidgetLiveService : Service() {
         scope.launch {
             if (!shouldEmulateLocally()) return@launch
             if (!screenOn.get()) screenOn.set(true)
-            rt.bridge.resume()
+            if (rt.isColor) rt.colorSession?.resume() else rt.bridge.resume()
             rt.audioEngine.setMuted(globalMuted || !rt.soundEnabled)
             updateWakeLock()
-            rt.bridge.pressButton(buttonId)
-            delay(135L)
-            rt.bridge.releaseButton(buttonId)
+            if (rt.isColor) {
+                rt.colorSession?.pressButton(buttonId)
+                delay(135L)
+                rt.colorSession?.releaseButton(buttonId)
+            } else {
+                rt.bridge.pressButton(buttonId)
+                delay(135L)
+                rt.bridge.releaseButton(buttonId)
+            }
         }
     }
 
@@ -510,14 +521,17 @@ class BrickWidgetLiveService : Service() {
             start()
         }
         val bridge = EmulatorBridge(applicationContext)
+        val colorSess = if (targetGame.isColorTama) TamaColorSession() else null
 
         val runtime = WidgetRuntime(
             appWidgetId = appWidgetId,
             gameId = targetGame.id,
             gameTitle = targetGame.displayName,
+            isColor = targetGame.isColorTama,
             config = effectiveCfg,
             scene = prepared.svgScene,
             bridge = bridge,
+            colorSession = colorSess,
             audioEngine = audio,
             lcdStyle = prefs.lcdStyle,
             bmpW = bw,
@@ -543,40 +557,105 @@ class BrickWidgetLiveService : Service() {
             return
         }
 
-        bridge.startSession(
-            configJson = prepared.resolvedConfigJson,
-            callbacks = object : EmulatorCallbacks {
-                override fun onReady() {
-                    if (!shouldEmulateLocally()) bridge.pause()
-                }
-                override fun onVram(vram: ByteArray) {
-                    if (!shouldEmulateLocally()) {
-                        runtime.lastVram = vram
-                        return
+        if (targetGame.isColorTama && colorSess != null) {
+            val devKey = prepared.colorDeviceKey ?: "idl"
+            val romPath = prepared.resolvedRomPath ?: return
+            val savPath = prepared.colorSavePath ?: ""
+            colorSess.start(
+                deviceKey = devKey,
+                romPath = romPath,
+                savPath = savPath,
+                initialStateBytes = savedState,
+                autoSync = prefs.autoSyncClock,
+                cb = object : TamaColorCallbacks {
+                    override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
+                        if (!shouldEmulateLocally()) return
+                        pushColorFrame(runtime, pixelsArgb, width, height)
                     }
-                    if (PhoneWearMirrorHub.hasWatchFaceSubscribers()) {
-                        PhoneWearMirrorHub.broadcastVram(applicationContext, vram, gameId = runtime.gameId)
-                    } else {
-                        PhoneWearMirrorHub.updateLastKnownVram(runtime.gameId, vram)
+                    override fun onAudioBatch(packedEvents: ByteArray) {
+                        if (shouldEmulateLocally() && !globalMuted && runtime.soundEnabled) {
+                            runtime.audioEngine.submitBatch(packedEvents)
+                        }
                     }
-                    pushFrameIfChanged(runtime, vram)
-                }
-                override fun onAudioBatch(packedEvents: ByteArray) {
-                    if (shouldEmulateLocally() && !globalMuted && runtime.soundEnabled) {
-                        runtime.audioEngine.submitBatch(packedEvents)
+                    override fun onAudioReset() {
+                        runtime.audioEngine.reset()
                     }
+                    override fun onClockSyncResult(success: Boolean, message: String) {}
+                    override fun onError(message: String) {}
                 }
-                override fun onAudioReset() {
-                    runtime.audioEngine.reset()
+            )
+        } else {
+            bridge.startSession(
+                configJson = prepared.resolvedConfigJson,
+                callbacks = object : EmulatorCallbacks {
+                    override fun onReady() {
+                        if (!shouldEmulateLocally()) bridge.pause()
+                    }
+                    override fun onVram(vram: ByteArray) {
+                        if (!shouldEmulateLocally()) {
+                            runtime.lastVram = vram
+                            return
+                        }
+                        if (PhoneWearMirrorHub.hasWatchFaceSubscribers()) {
+                            PhoneWearMirrorHub.broadcastVram(applicationContext, vram, gameId = runtime.gameId)
+                        } else {
+                            PhoneWearMirrorHub.updateLastKnownVram(runtime.gameId, vram)
+                        }
+                        pushFrameIfChanged(runtime, vram)
+                    }
+                    override fun onAudioBatch(packedEvents: ByteArray) {
+                        if (shouldEmulateLocally() && !globalMuted && runtime.soundEnabled) {
+                            runtime.audioEngine.submitBatch(packedEvents)
+                        }
+                    }
+                    override fun onAudioReset() {
+                        runtime.audioEngine.reset()
+                    }
+                    override fun onSvgElement(elementId: String, visible: Boolean) {}
+                    override fun onClockSyncResult(success: Boolean, message: String) {}
+                    override fun onError(message: String) {}
+                },
+                autoSyncClock = prefs.autoSyncClock,
+                initialStateBytes = savedState,
+                targetFps = 10
+            )
+        }
+    }
+
+    private fun pushColorFrame(runtime: WidgetRuntime, pixels: IntArray, w: Int, h: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (now - runtime.lastPushMs.get() < MIN_FRAME_PUSH_INTERVAL_MS) return
+        if (!runtime.renderInFlight.compareAndSet(false, true)) return
+        runtime.lastPushMs.set(now)
+        val pxCopy = pixels.copyOf()
+
+        scope.launch(Dispatchers.Default) {
+            try {
+                val fullLcd = runtime.config.fullScreenLcd && !runtime.config.framelessSvgButtons
+                val bmp = runtime.scene.renderCompositeBitmap(
+                    outWidth = runtime.bmpW,
+                    outHeight = runtime.bmpH,
+                    vram = null,
+                    style = runtime.lcdStyle,
+                    fullScreenLcd = fullLcd,
+                    colorFramePixels = pxCopy,
+                    colorW = w,
+                    colorH = h
+                )
+                val layoutRes = if (runtime.config.framelessSvgButtons) {
+                    R.layout.widget_brick_frameless
+                } else {
+                    R.layout.widget_brick
                 }
-                override fun onSvgElement(elementId: String, visible: Boolean) {}
-                override fun onClockSyncResult(success: Boolean, message: String) {}
-                override fun onError(message: String) {}
-            },
-            autoSyncClock = prefs.autoSyncClock,
-            initialStateBytes = savedState,
-            targetFps = 10
-        )
+                val partial = RemoteViews(applicationContext.packageName, layoutRes).apply {
+                    setImageViewBitmap(R.id.widget_device_image, bmp)
+                }
+                AppWidgetManager.getInstance(applicationContext).partiallyUpdateAppWidget(runtime.appWidgetId, partial)
+            } catch (_: Throwable) {
+            } finally {
+                runtime.renderInFlight.set(false)
+            }
+        }
     }
 
     private fun pushFrameIfChanged(runtime: WidgetRuntime, vram: ByteArray) {
@@ -621,10 +700,12 @@ class BrickWidgetLiveService : Service() {
         if (persist) {
             val repo = GameRepository(applicationContext)
             runCatching {
-                rt.bridge.exportStateBytes()?.let { repo.saveStateBytes(rt.gameId, it) }
+                val st = if (rt.isColor) rt.colorSession?.exportStateBytes() else rt.bridge.exportStateBytes()
+                st?.let { repo.saveStateBytes(rt.gameId, it) }
                 rt.lastVram?.let { repo.saveVramSnapshot(rt.gameId, it) }
             }
         }
+        runCatching { rt.colorSession?.stop() }
         runCatching { rt.bridge.stopSession() }
         runCatching { rt.audioEngine.stop() }
         runCatching { rt.scene.recycle() }
@@ -655,7 +736,7 @@ class BrickWidgetLiveService : Service() {
                 "Live Home Screen Widgets",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps BrickEmuPy home screen widgets updating in real time with sound"
+                description = "Keeps Emugotchi home screen widgets updating in real time with sound"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
@@ -664,7 +745,7 @@ class BrickWidgetLiveService : Service() {
 
     private fun buildNotification(): Notification {
         val activeNames = runtimes.values.map { it.gameTitle }.distinct().take(2).joinToString(", ")
-        val title = if (activeNames.isNotEmpty()) "Live Widget: $activeNames" else "BrickEmuPy Live Widget"
+        val title = if (activeNames.isNotEmpty()) "Live Widget: $activeNames" else "Emugotchi Live Widget"
         val text = if (globalMuted) "Running in real time • Audio muted" else "Updating in real time • Auto-pauses while app is open"
         val openPi = PendingIntent.getActivity(
             this,

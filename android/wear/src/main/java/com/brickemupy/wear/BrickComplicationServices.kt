@@ -51,7 +51,7 @@ object BrickComplicationRefresher {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lastRequestMs = AtomicLong(0L)
     private val trailingScheduled = AtomicBoolean(false)
-    private const val MIN_COALESCE_INTERVAL_MS = 160L
+    private const val MIN_COALESCE_INTERVAL_MS = 45L
 
     fun requestLcdRefresh(context: Context) {
         lastRequestMs.set(SystemClock.uptimeMillis())
@@ -184,14 +184,25 @@ object WatchFaceLiveUpdater {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!active.get()) return
-            if (intent.action == Intent.ACTION_SCREEN_ON) {
-                appContextRef?.let { ctx ->
+            val ctx = appContextRef ?: return
+            when (intent.action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    WearRuntimeManager.onScreenInteractiveChanged(ctx, true)
                     scope.launch {
                         val store = WearSyncedStore(ctx)
                         if (store.liveMirrorMode) {
                             notifyPhoneSubscription(ctx, true)
                         }
                         requestSingleTick(ctx)
+                    }
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    WearRuntimeManager.onScreenInteractiveChanged(ctx, false)
+                    scope.launch {
+                        val store = WearSyncedStore(ctx)
+                        if (store.liveMirrorMode && !store.liveAodRefresh) {
+                            notifyPhoneSubscription(ctx, false)
+                        }
                     }
                 }
             }
@@ -212,6 +223,7 @@ object WatchFaceLiveUpdater {
         val appCtx = context.applicationContext
         appContextRef = appCtx
         val wasActive = active.getAndSet(true)
+        WearRuntimeManager.setWatchFaceActive(appCtx, true)
         if (!screenReceiverRegistered) {
             screenReceiverRegistered = true
             runCatching {
@@ -231,19 +243,24 @@ object WatchFaceLiveUpdater {
             while (isActive && active.get()) {
                 val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val interactive = pm?.isInteractive ?: true
-                val liveMirror = WearSyncedStore(appCtx).liveMirrorMode
+                val curStore = WearSyncedStore(appCtx)
+                val liveMirror = curStore.liveMirrorMode
                 if (interactive && !wearActivityForeground.get()) {
                     if (liveMirror) {
+                        // When WearBackgroundService + PhoneWearMirrorService are streaming (~20 FPS),
+                        // ageMs stays < 100 ms so this heartbeat stays completely idle!
+                        // Only fires a wake/tick if the phone stream stalled > 650 ms.
                         val ageMs = SystemClock.uptimeMillis() - lastVramArrivedMs.get()
-                        if (ageMs >= 750L) {
+                        if (ageMs >= 650L) {
+                            notifyPhoneSubscription(appCtx, true)
                             requestSingleTick(appCtx)
                         }
-                    } else {
-                        // Standalone mode: purely local, ZERO phone state sync!
+                    } else if (!WearRuntimeManager.isRunning() || !curStore.backgroundRunningEnabled) {
+                        // Fallback when Standalone background service is turned off
                         stepLocalFallback(appCtx, pressButton = "", burst = false)
                     }
                 }
-                delay(if (interactive) (if (liveMirror) 850L else 1400L) else 15000L)
+                delay(if (interactive) 650L else 15000L)
             }
         }
     }
@@ -251,6 +268,7 @@ object WatchFaceLiveUpdater {
     fun stop(context: Context) {
         val appCtx = context.applicationContext
         active.set(false)
+        WearRuntimeManager.setWatchFaceActive(appCtx, false)
         heartbeatJob?.cancel()
         heartbeatJob = null
         if (screenReceiverRegistered) {
@@ -286,7 +304,9 @@ object WatchFaceLiveUpdater {
     private suspend fun requestSingleTick(appCtx: Context) {
         val store = WearSyncedStore(appCtx)
         if (!store.liveMirrorMode) {
-            stepLocalFallback(appCtx, pressButton = "", burst = false)
+            if (!WearRuntimeManager.isRunning()) {
+                stepLocalFallback(appCtx, pressButton = "", burst = false)
+            }
             return
         }
         val phone = findPhoneNode(appCtx) ?: return
@@ -349,9 +369,27 @@ object WatchFaceLiveUpdater {
 
 /**
  * Complication Data Source powering the full-circle screen of the BrickEmuPy Live WFF Watch Face.
- * Uses WearSceneCache + WearLiveVramCache for < 8 ms zero-parse live rendering!
+ * Optimized for maximum live FPS:
+ *  - Compact 200x200 RGB_565 interactive bitmap (~80 KB, 10x lighter over Binder IPC!)
+ *  - Cached ambient bitmap (regenerated only when entering ambient or every 4s during interactive mode)
+ *  - Supports both classic vector LCD SVG handhelds AND full-color S1C33 Color Tamagotchis!
  */
 class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
+
+    companion object {
+        private const val INTERACTIVE_SIZE = 200
+        private const val AMBIENT_SIZE = 180
+        @Volatile
+        private var cachedAmbientBmp: Bitmap? = null
+        @Volatile
+        private var cachedAmbientKey: String = ""
+        @Volatile
+        private var lastAmbientRenderMs: Long = 0L
+        private val colorDrawPaint = Paint().apply {
+            isFilterBitmap = false // Crisp nearest-neighbor pixel art for 128x128 Color Tamagotchi!
+            isAntiAlias = false
+        }
+    }
 
     override fun onComplicationActivated(complicationInstanceId: Int, type: ComplicationType) {
         super.onComplicationActivated(complicationInstanceId, type)
@@ -365,7 +403,7 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
 
     override fun getPreviewData(type: ComplicationType): ComplicationData? {
         if (type != ComplicationType.SMALL_IMAGE) return null
-        val (interactiveBmp, ambientBmp) = renderPlaceholderBitmaps()
+        val (interactiveBmp, ambientBmp) = renderPlaceholderBitmaps(INTERACTIVE_SIZE)
         val img = SmallImage.Builder(
             Icon.createWithBitmap(interactiveBmp),
             SmallImageType.PHOTO
@@ -374,7 +412,7 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
             .build()
         return SmallImageComplicationData.Builder(
             img,
-            PlainComplicationText.Builder("BrickEmuPy Live Handheld").build()
+            PlainComplicationText.Builder("Emugotchi Live Handheld").build()
         ).build()
     }
 
@@ -383,76 +421,133 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
         WatchFaceLiveUpdater.ensureStarted(applicationContext)
 
         val store = WearSyncedStore(applicationContext)
-        // 320x320 ARGB_8888 is ~2x smaller over Binder than 450x450 while staying crisp on Pixel Watch
-        val size = 320
-        val interactiveBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val ambientBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val isInteractive = pm?.isInteractive ?: true
+        val nowMs = SystemClock.uptimeMillis()
 
-        val renderedTitle = WearSceneCache.withLockedEntry(store) { entry ->
-            val vram = WearLiveVramCache.get(entry.item.id) ?: store.loadLastVram(entry.item.id)
-            val fullScreen = store.watchFaceFullScreenLcd
-            val arcIcons = store.watchFaceArcIcons
-            val fillCircle = store.watchFaceFillCircle
-            val bounds = RectF(0f, 0f, size.toFloat(), size.toFloat())
+        // 200x200 RGB_565 is ~80 KB (10x smaller over Binder than dual 320x320 ARGB_8888 = 820 KB!)
+        val interactiveBmp = Bitmap.createBitmap(INTERACTIVE_SIZE, INTERACTIVE_SIZE, Bitmap.Config.RGB_565)
 
-            val ic = Canvas(interactiveBmp)
-            ic.drawColor(Color.TRANSPARENT)
-            entry.svgScene.drawWatchFaceScene(
-                canvas = ic,
-                drawBounds = bounds,
-                vram = vram,
-                style = store.lcdStyle,
-                fullScreenLcd = fullScreen,
-                isAmbient = false,
-                ambientPixelColor = Color.WHITE,
-                wrapIconsInArc = arcIcons,
-                fillCircularBackground = fillCircle,
-                topInsetFrac = 0.085f,
-                bottomInsetFrac = 0.04f
-            )
+        val activeId = store.activeGameId
+        val colorFrameBytes = activeId?.let { WearLiveColorCache.get(it) }
+        val activeGame = WearRuntimeManager.currentGame()
+        val isColorActive = colorFrameBytes != null &&
+            (activeGame == null || activeGame.core.equals("S1C33", ignoreCase = true))
 
-            val ac = Canvas(ambientBmp)
-            ac.drawColor(Color.TRANSPARENT)
-            entry.svgScene.drawWatchFaceScene(
-                canvas = ac,
-                drawBounds = bounds,
-                vram = vram,
-                style = store.lcdStyle,
-                fullScreenLcd = true,
-                isAmbient = true,
-                ambientPixelColor = Color.WHITE,
-                wrapIconsInArc = arcIcons,
-                fillCircularBackground = false,
-                topInsetFrac = 0.085f,
-                bottomInsetFrac = 0f
-            )
-            entry.item.displayName
+        var ambientBmp: Bitmap? = null
+        var renderedTitle: String? = null
+
+        if (isColorActive && colorFrameBytes != null) {
+            val decoded = android.graphics.BitmapFactory.decodeByteArray(colorFrameBytes, 0, colorFrameBytes.size)
+            if (decoded != null) {
+                val ic = Canvas(interactiveBmp)
+                ic.drawColor(Color.BLACK)
+                val pad = INTERACTIVE_SIZE * 0.14f
+                val dst = RectF(pad, pad + INTERACTIVE_SIZE * 0.04f, INTERACTIVE_SIZE - pad, INTERACTIVE_SIZE - pad + INTERACTIVE_SIZE * 0.04f)
+                ic.drawBitmap(decoded, null, dst, colorDrawPaint)
+                decoded.recycle()
+
+                val ambKey = "color_${activeId}"
+                if (!isInteractive || cachedAmbientBmp == null || cachedAmbientKey != ambKey || (nowMs - lastAmbientRenderMs) >= 4000L) {
+                    val aBmp = Bitmap.createBitmap(AMBIENT_SIZE, AMBIENT_SIZE, Bitmap.Config.ARGB_8888)
+                    val ac = Canvas(aBmp)
+                    ac.drawColor(Color.BLACK)
+                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = store.resolveWatchFaceAodPixelColor()
+                        textAlign = Paint.Align.CENTER
+                        textSize = AMBIENT_SIZE * 0.09f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    }
+                    ac.drawText(activeGame?.displayName?.take(14) ?: "Color Tama", AMBIENT_SIZE * 0.5f, AMBIENT_SIZE * 0.54f, p)
+                    cachedAmbientBmp = aBmp
+                    cachedAmbientKey = ambKey
+                    lastAmbientRenderMs = nowMs
+                }
+                ambientBmp = cachedAmbientBmp
+                renderedTitle = activeGame?.displayName ?: "Tamagotchi Color"
+            }
         }
 
         if (renderedTitle == null) {
-            val (phI, phA) = renderPlaceholderBitmaps(size)
-            Canvas(interactiveBmp).drawBitmap(phI, 0f, 0f, null)
-            Canvas(ambientBmp).drawBitmap(phA, 0f, 0f, null)
+            renderedTitle = WearSceneCache.withLockedEntry(store) { entry ->
+                val vram = WearLiveVramCache.get(entry.item.id) ?: store.loadLastVram(entry.item.id)
+                val fullScreen = store.watchFaceFullScreenLcd
+                val arcIcons = store.watchFaceArcIcons
+                val fillCircle = store.watchFaceFillCircle
+                val iBounds = RectF(0f, 0f, INTERACTIVE_SIZE.toFloat(), INTERACTIVE_SIZE.toFloat())
+
+                val ic = Canvas(interactiveBmp)
+                ic.drawColor(Color.BLACK)
+                entry.svgScene.drawWatchFaceScene(
+                    canvas = ic,
+                    drawBounds = iBounds,
+                    vram = vram,
+                    style = store.lcdStyle,
+                    fullScreenLcd = fullScreen,
+                    isAmbient = false,
+                    ambientPixelColor = store.resolveWatchFaceAodPixelColor(),
+                    wrapIconsInArc = arcIcons,
+                    fillCircularBackground = fillCircle,
+                    topInsetFrac = 0.085f,
+                    bottomInsetFrac = 0.04f
+                )
+
+                val ambKey = "${entry.item.id}_${arcIcons}_${store.watchFaceAodColorId}"
+                val needAmbient = !isInteractive ||
+                    cachedAmbientBmp == null ||
+                    cachedAmbientKey != ambKey ||
+                    (nowMs - lastAmbientRenderMs) >= 4000L
+
+                if (needAmbient) {
+                    val aBmp = Bitmap.createBitmap(AMBIENT_SIZE, AMBIENT_SIZE, Bitmap.Config.ARGB_8888)
+                    val ac = Canvas(aBmp)
+                    ac.drawColor(Color.TRANSPARENT)
+                    entry.svgScene.drawWatchFaceScene(
+                        canvas = ac,
+                        drawBounds = RectF(0f, 0f, AMBIENT_SIZE.toFloat(), AMBIENT_SIZE.toFloat()),
+                        vram = vram,
+                        style = store.lcdStyle,
+                        fullScreenLcd = true,
+                        isAmbient = true,
+                        ambientPixelColor = store.resolveWatchFaceAodPixelColor(),
+                        wrapIconsInArc = arcIcons,
+                        fillCircularBackground = false,
+                        topInsetFrac = 0.085f,
+                        bottomInsetFrac = 0f
+                    )
+                    cachedAmbientBmp = aBmp
+                    cachedAmbientKey = ambKey
+                    lastAmbientRenderMs = nowMs
+                }
+                ambientBmp = cachedAmbientBmp
+                entry.item.displayName
+            }
         }
 
-        val smallImage = SmallImage.Builder(
+        if (renderedTitle == null) {
+            val (phI, phA) = renderPlaceholderBitmaps(INTERACTIVE_SIZE)
+            Canvas(interactiveBmp).drawBitmap(phI, 0f, 0f, null)
+            ambientBmp = phA
+        }
+
+        val smallImageBuilder = SmallImage.Builder(
             Icon.createWithBitmap(interactiveBmp),
             SmallImageType.PHOTO
         )
-            .setAmbientImage(Icon.createWithBitmap(ambientBmp))
-            .build()
+        ambientBmp?.let { smallImageBuilder.setAmbientImage(Icon.createWithBitmap(it)) }
+        val smallImage = smallImageBuilder.build()
 
         // Monotonic frame tag guarantees Wear OS SystemUI never deduplicates a live LCD frame update
         val seq = WearLiveVramCache.nextFrameSeq()
-        val label = "${renderedTitle ?: "BrickEmuPy"} #$seq"
+        val label = "${renderedTitle ?: "Emugotchi"} #$seq"
         return SmallImageComplicationData.Builder(
             smallImage,
             PlainComplicationText.Builder(label).build()
         ).build()
     }
 
-    private fun renderPlaceholderBitmaps(size: Int = 320): Pair<Bitmap, Bitmap> {
-        val iBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    private fun renderPlaceholderBitmaps(size: Int = 200): Pair<Bitmap, Bitmap> {
+        val iBmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
         val aBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val ic = Canvas(iBmp)
         val ac = Canvas(aBmp)
@@ -462,15 +557,15 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
 
         p.color = 0xFF1A2618.toInt()
         p.textAlign = Paint.Align.CENTER
-        p.textSize = size * 0.08f
+        p.textSize = size * 0.085f
         p.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-        ic.drawText("BrickEmuPy", size * 0.5f, size * 0.48f, p)
-        p.textSize = size * 0.05f
-        ic.drawText("Tap L=A • C=B • R=C", size * 0.5f, size * 0.58f, p)
+        ic.drawText("Emugotchi", size * 0.5f, size * 0.48f, p)
+        p.textSize = size * 0.055f
+        ic.drawText("Tap L=A • C=B • R=C", size * 0.5f, size * 0.60f, p)
 
         p.color = Color.WHITE
-        p.textSize = size * 0.08f
-        ac.drawText("BrickEmuPy", size * 0.5f, size * 0.52f, p)
+        p.textSize = size * 0.085f
+        ac.drawText("Emugotchi", size * 0.5f, size * 0.52f, p)
         return iBmp to aBmp
     }
 }
@@ -517,10 +612,10 @@ class BrickButtonCComplicationService : BaseBrickButtonComplicationService("C", 
 /**
  * Handles interactive 3-Zone Left (A) / Center (B) / Right (C) taps directly from the Pixel Watch
  * WFF Watch Face:
+ *  - Fast path: dispatches in < 1 ms straight into the hot [WearRuntimeManager] (live Mirror or Standalone!)
  *  - Rapidly tapping the Center zone (B) 3+ times on Angel/Umino/Morino automatically fires the
  *    shell-tap sensor (`screenFrame`) to fend off predators!
- *  - Dispatches directly via PATH_WATCHFACE_CMD (works even when the phone app is closed on Android 14–16!).
- *  - Automatically falls back to Direct Wi-Fi TCP or local headless Watch stepping if phone is offline.
+ *  - Fallback: dispatches via PATH_WATCHFACE_CMD / Wi-Fi TCP / headless Watch stepping if service was stopped.
  */
 class BrickWatchFaceActionReceiver : BroadcastReceiver() {
 
@@ -553,9 +648,10 @@ class BrickWatchFaceActionReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 // < 1 ms cached button lookup — ZERO SVG XML re-parsing on Watch Face taps!
-                val buttons = WearSceneCache.peekButtonIds(store.activeGameId)
+                val buttons = WearRuntimeManager.activePrepared.value?.buttonIds
+                    ?: WearSceneCache.peekButtonIds(store.activeGameId)
                     ?: WearSceneCache.getOrLoad(store)?.buttonIds
-                    ?: return@launch
+                    ?: listOf("btnA", "btnB", "btnC")
 
                 val sensorBtn = ControlDefaults.resolveShellTapSensor(buttons)
                 val (btnA, btnB, btnC) = ControlDefaults.resolveAbcButtons(buttons)
@@ -571,7 +667,20 @@ class BrickWatchFaceActionReceiver : BroadcastReceiver() {
                     } ?: return@launch
                 }
 
-                // In Standalone mode, state syncing with phone is disabled — step locally on watch!
+                // Ultra-fast path: hot WearRuntimeManager is already running in WearBackgroundService!
+                if (WearRuntimeManager.isRunning()) {
+                    if (isBurst) {
+                        WearRuntimeManager.burstButton(targetBtn)
+                    } else {
+                        WearRuntimeManager.pulseButton(targetBtn)
+                    }
+                    // Also trigger a quick complication refresh right after the button press settles
+                    delay(120L)
+                    BrickComplicationRefresher.requestLcdRefreshCoalesced(appCtx)
+                    return@launch
+                }
+
+                // In Standalone mode without background service, step locally on watch!
                 if (!store.liveMirrorMode) {
                     WatchFaceLiveUpdater.stepLocalFallback(appCtx, pressButton = targetBtn, burst = isBurst)
                     return@launch
@@ -599,10 +708,8 @@ class BrickWatchFaceActionReceiver : BroadcastReceiver() {
                         true
                     }.getOrDefault(false)
                     if (sent) {
-                        // Wait briefly for phone's immediate VRAM reply; WearSyncListenerService updates
-                        // WearLiveVramCache and refreshes the complication automatically!
-                        repeat(6) {
-                            delay(90L)
+                        repeat(5) {
+                            delay(70L)
                             if (WatchFaceLiveUpdater.lastVramArrivalMs() > beforeMs) {
                                 gotFreshFrame = true
                                 return@repeat
@@ -610,7 +717,6 @@ class BrickWatchFaceActionReceiver : BroadcastReceiver() {
                         }
                     }
                 } else {
-                    // Bluetooth & Cloud offline -> try direct Wi-Fi TCP mirror pulse
                     val host = store.lastPhoneNetworkHost
                     val activeId = store.activeGameId
                     val netClient = WatchNetworkMirrorClient(
@@ -630,7 +736,7 @@ class BrickWatchFaceActionReceiver : BroadcastReceiver() {
                     )
                     if (netClient.connectAuto(listOfNotNull(host))) {
                         netClient.sendInput(cmdPayload)
-                        delay(500L)
+                        delay(420L)
                         netClient.disconnect(notify = false)
                     }
                 }

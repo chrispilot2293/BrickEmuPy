@@ -31,15 +31,31 @@ import java.util.zip.ZipOutputStream
 data class PreparedGameSession(
     val entry: BrickGameEntry,
     val resolvedConfigJson: String,
-    val svgScene: BrickSvgScene
+    val svgScene: BrickSvgScene,
+    val resolvedRomPath: String? = null,
+    val colorDeviceKey: String? = null,
+    val colorSavePath: String? = null
 )
 
 /**
  * Discovers bundled BrickEmuPy games, SAF system-folder games, and user-imported .brick / ROM files.
  * Handles case-insensitive asset resolution (e.g. Apollo2in1.bin -> apollo2in1.bin), EEPROM saves,
- * live state & VRAM snapshots (for Home Screen Widgets), and Wear OS sync bundles.
+ * S1C33 Color Tamagotchi NOR flash saves, live state & VRAM snapshots, and Wear OS sync bundles.
  */
 class GameRepository(private val context: Context) {
+
+    companion object {
+        private val COLOR_ROM_ALIASES: Map<String, List<String>> = mapOf(
+            "plus-color" to listOf("tamagotchipluscolor.bin", "plus-color.bin", "plus_color.bin", "pluscolor.bin", "tmgc+c.bin", "tmgc_plus_color.bin"),
+            "plus-color-hexa" to listOf("tamagotchipluscolorhexagontchi.bin", "plus-color-hexa.bin", "hexagontchi.bin", "hexa.bin"),
+            "id" to listOf("tamagotchiid.bin", "id.bin", "tamagotchi_id.bin"),
+            "id-melody" to listOf("tamagotchiidmelody.bin", "id-melody.bin", "id_melody.bin", "idmelody.bin", "lovelymelody.bin"),
+            "idl" to listOf("tamagotchiidl.bin", "idl.bin", "id_l.bin", "tamagotchi_idl.bin", "tamagotchi_id_l.bin"),
+            "ps" to listOf("tamagotchips.bin", "ps.bin", "tamagotchi_ps.bin", "p's.bin"),
+            "4u-plain" to listOf("tamagotchi4u.bin", "4u-plain.bin", "4u.bin", "tamagotchi_4u.bin"),
+            "4u" to listOf("tamagotchi4uplus.bin", "4uplus.bin", "4u+.bin", "4u_plus.bin", "tamagotchi_4u_plus.bin", "tamagotchi_4u+.bin")
+        )
+    }
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -48,6 +64,7 @@ class GameRepository(private val context: Context) {
     private val userRomsDir: File get() = File(context.filesDir, "user_roms").apply { mkdirs() }
     private val extractedRomsDir: File get() = File(context.cacheDir, "extracted_roms").apply { mkdirs() }
     private val savesDir: File get() = File(context.filesDir, "saves").apply { mkdirs() }
+    private val tamaSavesDir: File get() = File(context.filesDir, "tamaemu_saves").apply { mkdirs() }
     private val statesDir: File get() = File(context.filesDir, "states").apply { mkdirs() }
     private val vramDir: File get() = File(context.filesDir, "vram_snapshots").apply { mkdirs() }
 
@@ -193,14 +210,17 @@ class GameRepository(private val context: Context) {
         val maskOpts = root["mask_options"]?.jsonObject
         val romPathRaw = maskOpts?.get("rom_path")?.jsonPrimitive?.content
         val soundRomPathRaw = maskOpts?.get("sound_rom_path")?.jsonPrimitive?.content
+        val colorDeviceKey = maskOpts?.get("tamaemu_device")?.jsonPrimitive?.content
 
         val romKey = romPathRaw?.substringAfterLast('/')?.substringAfterLast('\\')?.lowercase()
+        val aliasKeys = colorDeviceKey?.let { COLOR_ROM_ALIASES[it] } ?: emptyList()
         val hasBundledRom = romKey != null && bundledMap.containsKey(romKey)
 
         val overridePath = prefs.romOverrides[id]
         val hasOverrideFile = !overridePath.isNullOrBlank() && File(overridePath).exists()
-        val hasSafRom = romKey != null && safMap.containsKey(romKey)
-        val hasImportedLocalRom = romKey != null && File(importedDir, romKey).exists()
+        val hasSafRom = (romKey != null && safMap.containsKey(romKey)) || aliasKeys.any { safMap.containsKey(it) }
+        val hasImportedLocalRom = (romKey != null && File(importedDir, romKey).exists()) ||
+            aliasKeys.any { File(importedDir, it).exists() }
         val hasExternalRom = hasOverrideFile || hasSafRom || hasImportedLocalRom
 
         val buttons = mutableListOf<BrickButtonDef>()
@@ -311,13 +331,18 @@ class GameRepository(private val context: Context) {
             readTextResource(entry.facePathRaw, safMap)
         } ?: throw IllegalStateException("Faceplate SVG not found: ${entry.facePathRaw}")
 
-        // 2. Resolve main ROM & optional sound ROM into real filesystem paths for Python cores
+        val colorDeviceKey = rawObj["mask_options"]?.jsonObject
+            ?.get("tamaemu_device")?.jsonPrimitive?.content
+        val aliasKeys = colorDeviceKey?.let { COLOR_ROM_ALIASES[it] } ?: emptyList()
+
+        // 2. Resolve main ROM & optional sound ROM into real filesystem paths for Python / native C cores
         val resolvedRomPath = entry.romPathRaw?.let { rawRom ->
             withContext(Dispatchers.IO) {
                 resolveBinaryToFilePath(
                     rawPath = rawRom,
                     overridePath = prefs.romOverrides[entry.id],
-                    safMap = safMap
+                    safMap = safMap,
+                    aliasNames = aliasKeys
                 )
             } ?: throw MissingRomException(
                 gameEntry = entry,
@@ -390,10 +415,17 @@ class GameRepository(private val context: Context) {
             svgOutputIds = entry.svgOutputElements.toSet()
         )
 
+        val colorSavePath = if (entry.isColorTama) {
+            File(tamaSavesDir, "${safeId(entry.id)}.sav").absolutePath
+        } else null
+
         PreparedGameSession(
             entry = entry,
             resolvedConfigJson = rewrittenObj.toString(),
-            svgScene = scene
+            svgScene = scene,
+            resolvedRomPath = resolvedRomPath,
+            colorDeviceKey = colorDeviceKey,
+            colorSavePath = colorSavePath
         )
     }
 
@@ -419,7 +451,8 @@ class GameRepository(private val context: Context) {
     private fun resolveBinaryToFilePath(
         rawPath: String,
         overridePath: String?,
-        safMap: Map<String, DocumentFile>
+        safMap: Map<String, DocumentFile>,
+        aliasNames: List<String> = emptyList()
     ): String? {
         // Priority 1: explicit per-game user-picked ROM override
         if (!overridePath.isNullOrBlank()) {
@@ -428,20 +461,27 @@ class GameRepository(private val context: Context) {
         }
 
         val fileName = rawPath.substringAfterLast('/').substringAfterLast('\\')
-        val lower = fileName.lowercase()
+        val candidateNames = (listOf(fileName.lowercase()) + aliasNames).distinct()
 
         // Priority 2: local imported_games/
-        importedDir.listFiles()?.firstOrNull { it.name.equals(fileName, ignoreCase = true) }?.let {
-            return it.absolutePath
+        val importedFiles = importedDir.listFiles()
+        for (cand in candidateNames) {
+            importedFiles?.firstOrNull { it.name.equals(cand, ignoreCase = true) }?.let {
+                return it.absolutePath
+            }
         }
 
-        // Priority 3: SAF System Folder (cached into extractedRomsDir for Python open())
-        safMap[lower]?.let { doc ->
-            val target = File(extractedRomsDir, "saf_${doc.name ?: lower}")
-            context.contentResolver.openInputStream(doc.uri)?.use { input ->
-                copyStreamToFile(input, target)
+        // Priority 3: SAF System Folder (cached into extractedRomsDir for Python / native C open())
+        for (cand in candidateNames) {
+            safMap[cand]?.let { doc ->
+                val target = File(extractedRomsDir, "saf_${doc.name ?: cand}")
+                if (!target.exists() || target.length() != doc.length()) {
+                    context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                        copyStreamToFile(input, target)
+                    }
+                }
+                if (target.exists() && target.length() > 0L) return target.absolutePath
             }
-            if (target.exists() && target.length() > 0L) return target.absolutePath
         }
 
         // Priority 4: bundled APK assets/bricks/ (case-insensitive)
@@ -544,19 +584,21 @@ class GameRepository(private val context: Context) {
             addEntry("manifest.json", manifestJson.toByteArray(Charsets.UTF_8))
             addEntry("game.brick", rawObj.toString().toByteArray(Charsets.UTF_8))
             addEntry("faceplate.svg", svgText.toByteArray(Charsets.UTF_8))
-            if (romPath != null) {
-                val rf = File(romPath)
-                if (rf.exists()) addEntry("rom.bin", rf.readBytes())
-            }
-            if (sromPath != null) {
-                val sf = File(sromPath)
-                if (sf.exists()) addEntry("sound.srom", sf.readBytes())
-            }
-            if (stateBytes != null && stateBytes.isNotEmpty()) {
-                addEntry("state.bin", stateBytes)
-            }
-            if (eepromFile.exists() && eepromFile.length() > 0L) {
-                addEntry("eeprom.bin", eepromFile.readBytes())
+            if (!entry.isColorTama) {
+                if (romPath != null) {
+                    val rf = File(romPath)
+                    if (rf.exists()) addEntry("rom.bin", rf.readBytes())
+                }
+                if (sromPath != null) {
+                    val sf = File(sromPath)
+                    if (sf.exists()) addEntry("sound.srom", sf.readBytes())
+                }
+                if (stateBytes != null && stateBytes.isNotEmpty()) {
+                    addEntry("state.bin", stateBytes)
+                }
+                if (eepromFile.exists() && eepromFile.length() > 0L) {
+                    addEntry("eeprom.bin", eepromFile.readBytes())
+                }
             }
         }
         baos.toByteArray()

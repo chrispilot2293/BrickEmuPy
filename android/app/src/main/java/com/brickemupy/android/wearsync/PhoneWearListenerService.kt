@@ -120,9 +120,14 @@ class PhoneWearListenerService : WearableListenerService() {
                 val enabled = messageEvent.data.toString(Charsets.UTF_8) != "0"
                 PhoneWearMirrorHub.setWatchFaceSubscribed(nodeId, enabled)
                 if (enabled) {
+                    if (!PhoneWearMirrorHub.isMainAppForeground() && !PhoneWearMirrorHub.hasMirrorWatches()) {
+                        PhoneWearMirrorService.startForWatch(applicationContext, nodeId)
+                    }
                     scope.launch {
                         handleWatchFaceCommandOrTick(nodeId, cmd = "", isButtonCmd = false)
                     }
+                } else if (!PhoneWearMirrorHub.hasMirrorWatches() && !PhoneWearMirrorHub.hasWatchFaceSubscribers()) {
+                    PhoneWearMirrorService.stopMirror(applicationContext)
                 }
             }
 
@@ -136,6 +141,9 @@ class PhoneWearListenerService : WearableListenerService() {
 
             WearSyncManager.PATH_WATCHFACE_TICK -> {
                 PhoneWearMirrorHub.setWatchFaceSubscribed(nodeId, true)
+                if (!PhoneWearMirrorHub.isMainAppForeground() && !PhoneWearMirrorHub.hasMirrorWatches()) {
+                    PhoneWearMirrorService.startForWatch(applicationContext, nodeId)
+                }
                 scope.launch {
                     handleWatchFaceCommandOrTick(nodeId, cmd = "", isButtonCmd = false)
                 }
@@ -236,6 +244,10 @@ class PhoneWearListenerService : WearableListenerService() {
         }
 
         // 3. Phone app & services idle/closed -> step headlessly inside WearableListenerService coroutine!
+        if (entry.isColorTama) {
+            PhoneWearMirrorService.startForWatch(applicationContext, nodeId)
+            return
+        }
         headlessMutex.withLock {
             val prepared = runCatching { repo.prepareSession(entry, prefs) }.getOrNull() ?: return
             prepared.svgScene.recycle()

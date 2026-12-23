@@ -324,7 +324,7 @@ class BrickWidgetProvider : AppWidgetProvider() {
 
             if (targetGame == null) {
                 val emptyViews = RemoteViews(context.packageName, R.layout.widget_brick)
-                emptyViews.setTextViewText(R.id.widget_title, "BrickEmuPy")
+                emptyViews.setTextViewText(R.id.widget_title, "Emugotchi")
                 appWidgetManager.updateAppWidget(appWidgetId, emptyViews)
                 return
             }

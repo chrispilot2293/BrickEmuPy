@@ -164,7 +164,7 @@ fun WearAdbInstallDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    "Because BrickEmuPy isn't on Google Play, this wizard installs the companion directly onto your watch over Wi-Fi:",
+                                    "Because Emugotchi isn't on Google Play, this wizard installs the companion directly onto your watch over Wi-Fi:",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant
                                 )
