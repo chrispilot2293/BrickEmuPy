@@ -85,6 +85,7 @@ fun ControlsScreen(
     uiState: EmulatorUiState,
     viewModel: EmulatorViewModel,
     onShareWearApk: () -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -416,6 +417,36 @@ fun ControlsScreen(
                         text = "Allowing unrestricted background usage keeps Phone-to-Watch Live Mirroring running smoothly in the background without Android pausing the emulator.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+                    SettingToggleRow(
+                        title = "Keep Running with Screen Off",
+                        subtitle = "Keep the active handheld CPU & audio running while your phone screen is locked",
+                        checked = uiState.prefs.keepRunningScreenOff,
+                        onCheckedChange = { enabled ->
+                            viewModel.setKeepRunningScreenOff(enabled)
+                            if (enabled) onRequestNotificationPermission()
+                        }
+                    )
+
+                    SettingToggleRow(
+                        title = "Attention Call Notifications",
+                        subtitle = "Send a phone & watch alert when your virtual pet calls for attention",
+                        checked = uiState.prefs.attentionCallNotifications,
+                        onCheckedChange = { enabled ->
+                            viewModel.setAttentionCallNotifications(enabled)
+                            if (enabled) onRequestNotificationPermission()
+                        }
+                    )
+
+                    SettingToggleRow(
+                        title = "Collapse Play UI into FABs",
+                        subtitle = "Hide top & bottom bars in the Play tab and show floating menu FABs for Library, LCD, and Controls",
+                        checked = uiState.prefs.playUiCollapsed,
+                        onCheckedChange = { viewModel.setPlayUiCollapsed(it) }
                     )
 
                     Spacer(Modifier.height(10.dp))

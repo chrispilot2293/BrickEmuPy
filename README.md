@@ -9,18 +9,18 @@
   <img src="docs/screenshots/wearos-clock-sync.png" width="215" alt="Device Clock Sync and Wear OS Watch Companion settings" />
 </p>
 
-## What This Android Fork Adds (v2.0.1)
+## What This Android Fork Adds (v2.1.0)
 
 - **Emugotchi Rebrand & Custom Artwork**: Renamed to **Emugotchi** (preserving the `com.brickemupy.android` package ID for seamless in-place updates) with a brand-new adaptive spotted-egg launcher icon and custom high-detail vector device shells for **Plus Color**, **Hexagontchi**, **iD**, **iD Melody**, **iD L**, **P's**, **4U**, **4U+**, and **Tamagotchi Mini 2017**.
+- **Per-Device LCD Pixel Colors**: Customize pixel ink, backlight/reflector tint, ghost segments, and drop shadows independently for each handheld (with quick Default/Custom scope switching and "Set as Default").
+- **Collapsible Play UI (FABs) & Top Status Toasts**: Collapse the Play tab's header, floating toolbar, and bottom nav bar into sleek floating FABs for all 3 menu sections (**Library**, **LCD Colors**, **Controls**) for an unobstructed handheld view, with clock sync & status toasts moved cleanly to the top of the screen.
+- **Keep Running with Screen Off & Attention Call Notifications**: Optional foreground runner keeps your virtual pet active with the screen locked, paired with hardware-accurate **Attention Call Notifications** (monitoring VRAM attention icons & unsolicited call beeps) on both Phone and Wear OS.
 - **Native Color Series Tamagotchi Support (`maragotchi/tamaemu`, S1C33 C/NDK)**: Full 60 FPS native ARM64/x86_64 emulation of **Tamagotchi Plus Color**, **Plus Color Hexagontchi**, **Tamagotchi iD**, **Tamagotchi iD Melody**, **Tamagotchi iD L**, **Tamagotchi P's**, **Tamagotchi 4U**, and **Tamagotchi 4U+** (including 128×128 pixel-art color LCD, hardware BCD RTC clock sync, 4U/4U+ NFC Touch Spot, persistent NOR flash `.sav` & instant state snapshots, Home Screen Widget support, and Wear OS Live Mirror streaming!).
 - **Material 3 Expressive UI**: Dynamic Material You wallpaper theming, expressive spring physics, floating quick-action toolbar, dark/light/system themes, chronological Tamagotchi-first library ordering, and smooth SVG handheld rendering.
-- **Real-Time Home Screen Widgets with Live Audio**: Pin any loaded ROM directly to your Android home screen with real-time LCD updates and live 44.1 kHz piezo sound (auto-pauses when the screen turns off or the main app is open). Choose between:
-  - **Frameless SVG Controls Mode**: Floats the transparent handheld directly on your wallpaper with zero frame or separate button bar—tap the drawn SVG buttons directly, and tap the LCD screen to open the full app.
-  - **Framed Mode**: Includes a live mute/unmute toggle, quick bottom buttons, and optional Full-Screen LCD mode.
-- **Integrated Wear OS Companion App + Persistent Background Running & Full-FPS Watch Face**: Play on your Wear OS watch (`armeabi-v7a` & `arm64-v8a`) with a built-in **3-step Wireless ADB Direct Installer** right inside the phone app, **persistent background running** for instant reopen (< 20 ms), rock-solid single-threaded UI frame delivery, auto-recovering **Live Phone Mirror** (Bluetooth, Direct Wi-Fi TCP, and Cloud Sync over Wi-Fi/LTE), **Standalone Watch Mode** (offline local ROMs), **Circular Arc Edge Icons**, **Swipe/Multi-Finger Controls**, **Angel/Umino/Morino Shell-Tap Sensor** (pinch gesture, fast center tap, or mic), and an interactive **Emugotchi Live** WFF Watch Face with inverted AMOLED AOD and optional **60 FPS Clock Overlay** mode.
+- **Real-Time Home Screen Widgets with Live Audio**: Pin any loaded ROM directly to your Android home screen with real-time LCD updates and live 44.1 kHz piezo sound (auto-pauses when the screen turns off or the main app is open). Choose between **Frameless SVG Controls Mode** and **Framed Mode**.
+- **Integrated Wear OS Companion App & Live Watch Face**: Built on the rock-solid glitch-free Wear OS rendering pipeline (`armeabi-v7a` & `arm64-v8a`) with a built-in **3-step Wireless ADB Direct Installer**, **Live Phone Mirror** (Bluetooth, Direct Wi-Fi TCP, and Cloud Sync over Wi-Fi/LTE), **Standalone Watch Mode**, **Circular Arc Edge Icons**, **Swipe/Multi-Finger Controls**, **Angel/Umino/Morino Shell-Tap Sensor**, **Watch Attention Alerts**, and the interactive **Emugotchi Live** WFF Watch Face with lightweight `200×200 RGB_565` live updates directly from the Wear OS app and inverted AMOLED AOD.
 - **Full-Screen LCD Mode (Phone & Wear OS)**: Expand the LCD display edge-to-edge to fill the screen width instead of keeping it inside the plastic handheld shell.
 - **Accurate Android Local Clock & Date Sync**: Uses Android's native timezone/DST calendar to align **Vintage** (P1, P1J, P2, Angel, Morino, Umino, Genjintch, Yasashii, Mothra, Digimon V1–V4), **Connection/Plus** (V3 EU/US & Uratama v16.0), **Mini 2017**, and **Color Series** (S1C33 hardware BCD RTC) clocks and dates automatically.
-- **Selectable LCD Pixel Colors & Optics**: 9 curated presets (*Classic Ink*, *DMG Olive*, *Indiglo Cyan*, *Amber Backlight*, *Material You*, etc.) plus a full HSV color mixer for active pixels, backlight/reflector tint, ghost segments, and drop shadows.
 - **Fully Configurable Controls & SAF Storage Access**: Direct multi-touch faceplate tapping, drag-and-drop overlay layout editor, configurable haptics, hardware keyboard & Bluetooth/USB gamepad key mapping, and Android Storage Access Framework (SAF) file & folder picker.
 
 ---
@@ -29,7 +29,7 @@
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[Emugotchi-Android-v2.0.1-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/Emugotchi-Android-v2.0.1-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous BrickEmuPy releases)*
+   - **[Emugotchi-Android-v2.1.0-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/Emugotchi-Android-v2.1.0-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
    - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
@@ -42,9 +42,9 @@ Because Emugotchi is distributed directly as an APK rather than through Google P
    - Connect your watch and phone to the same Wi-Fi network.
    - On your watch, unlock **Developer options** (*Settings → About watch → Software info → tap Build number 7 times*), then enable **ADB debugging** and **Wireless debugging**.
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch both the **Emugotchi** Wear OS app and **Emugotchi Live** Watch Face directly on your watch.
-3. By default, the watch launches in **Live Phone Mirror** mode with **Background Running** enabled for instant reopen and smooth Watch Face updates, or you can switch to **Standalone Watch** mode in the watch menu to play synced ROMs offline from local watch storage.
+3. By default, the watch launches in **Live Phone Mirror** mode, or you can switch to **Standalone Watch** mode in the watch menu to play synced ROMs offline from local watch storage.
 
-*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v2.0.1-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/Emugotchi-WearOS-v2.0.1-signed.apk)** and **[Emugotchi-WatchFace-v2.0.1-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/Emugotchi-WatchFace-v2.0.1-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v2.1.0-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/Emugotchi-WearOS-v2.1.0-signed.apk)** and **[Emugotchi-WatchFace-v2.1.0-signed.apk](https://github.com/chrispilot2293/BrickEmuPy-Android/raw/apk-releases/Emugotchi-WatchFace-v2.1.0-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.

@@ -482,7 +482,7 @@ class BrickWidgetLiveService : Service() {
 
         val effectiveFullLcd = effectiveCfg.fullScreenLcd && !effectiveCfg.framelessSvgButtons
         if (existing != null && existing.gameId == targetGame.id && existing.config == effectiveCfg) {
-            existing.lcdStyle = prefs.lcdStyle
+            existing.lcdStyle = prefs.lcdStyleFor(targetGame.id)
             val (bw, bh) = BrickWidgetProvider.computeAspectPreservingBitmapSize(existing.scene, effectiveFullLcd)
             existing.bmpW = bw
             existing.bmpH = bh
@@ -533,7 +533,7 @@ class BrickWidgetLiveService : Service() {
             bridge = bridge,
             colorSession = colorSess,
             audioEngine = audio,
-            lcdStyle = prefs.lcdStyle,
+            lcdStyle = prefs.lcdStyleFor(targetGame.id),
             bmpW = bw,
             bmpH = bh,
             soundEnabled = effectiveCfg.soundEnabled,

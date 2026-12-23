@@ -21,6 +21,7 @@ private val Context.dataStore by preferencesDataStore(name = "brickemupy_setting
 data class AppPreferencesState(
     val lastGameId: String = "5309350f-016e-420a-b04d-38dca5d5a303",
     val lcdStyle: LcdStyleConfig = LcdStyleConfig(),
+    val deviceLcdStyles: Map<String, LcdStyleConfig> = emptyMap(),
     val globalControls: GlobalControlSettings = GlobalControlSettings(),
     val controlProfiles: Map<String, GameControlProfile> = emptyMap(),
     val audioMuted: Boolean = false,
@@ -34,8 +35,17 @@ data class AppPreferencesState(
     val useDynamicColor: Boolean = true,
     val autoSyncClock: Boolean = true,
     val fullScreenLcdMode: Boolean = false,
-    val autoSyncWearOs: Boolean = true
+    val autoSyncWearOs: Boolean = true,
+    val playUiCollapsed: Boolean = false,
+    val keepRunningScreenOff: Boolean = false,
+    val attentionCallNotifications: Boolean = false
 ) {
+    fun lcdStyleFor(gameId: String?): LcdStyleConfig =
+        if (gameId != null) deviceLcdStyles[gameId] ?: lcdStyle else lcdStyle
+
+    fun hasCustomLcdStyle(gameId: String?): Boolean =
+        gameId != null && gameId in deviceLcdStyles
+
     fun profileFor(gameId: String, buttonIds: List<String>): GameControlProfile {
         val saved = controlProfiles[gameId]
         if (saved != null && saved.buttons.isNotEmpty()) {
@@ -61,6 +71,7 @@ class SettingsStore(private val context: Context) {
     private object Keys {
         val LAST_GAME_ID = stringPreferencesKey("last_game_id")
         val LCD_STYLE_JSON = stringPreferencesKey("lcd_style_json")
+        val DEVICE_LCD_STYLES_JSON = stringPreferencesKey("device_lcd_styles_json")
         val GLOBAL_CONTROLS_JSON = stringPreferencesKey("global_controls_json")
         val CONTROL_PROFILES_JSON = stringPreferencesKey("control_profiles_json")
         val AUDIO_MUTED = booleanPreferencesKey("audio_muted")
@@ -75,12 +86,19 @@ class SettingsStore(private val context: Context) {
         val AUTO_SYNC_CLOCK = booleanPreferencesKey("auto_sync_clock")
         val FULL_SCREEN_LCD = booleanPreferencesKey("full_screen_lcd")
         val AUTO_SYNC_WEAR_OS = booleanPreferencesKey("auto_sync_wear_os")
+        val PLAY_UI_COLLAPSED = booleanPreferencesKey("play_ui_collapsed")
+        val KEEP_RUNNING_SCREEN_OFF = booleanPreferencesKey("keep_running_screen_off")
+        val ATTENTION_CALL_NOTIFICATIONS = booleanPreferencesKey("attention_call_notifications")
     }
 
     val stateFlow: Flow<AppPreferencesState> = context.dataStore.data.map { prefs ->
         val lcdStyle = prefs[Keys.LCD_STYLE_JSON]?.let {
             runCatching { json.decodeFromString<LcdStyleConfig>(it) }.getOrNull()
         } ?: LcdStyleConfig()
+
+        val deviceLcdStyles = prefs[Keys.DEVICE_LCD_STYLES_JSON]?.let {
+            runCatching { json.decodeFromString<Map<String, LcdStyleConfig>>(it) }.getOrNull()
+        } ?: emptyMap()
 
         val globalControls = prefs[Keys.GLOBAL_CONTROLS_JSON]?.let {
             runCatching { json.decodeFromString<GlobalControlSettings>(it) }.getOrNull()
@@ -101,6 +119,7 @@ class SettingsStore(private val context: Context) {
         AppPreferencesState(
             lastGameId = prefs[Keys.LAST_GAME_ID] ?: "5309350f-016e-420a-b04d-38dca5d5a303",
             lcdStyle = lcdStyle,
+            deviceLcdStyles = deviceLcdStyles,
             globalControls = globalControls,
             controlProfiles = profiles,
             audioMuted = prefs[Keys.AUDIO_MUTED] ?: false,
@@ -114,7 +133,10 @@ class SettingsStore(private val context: Context) {
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: true,
             autoSyncClock = prefs[Keys.AUTO_SYNC_CLOCK] ?: true,
             fullScreenLcdMode = prefs[Keys.FULL_SCREEN_LCD] ?: false,
-            autoSyncWearOs = prefs[Keys.AUTO_SYNC_WEAR_OS] ?: true
+            autoSyncWearOs = prefs[Keys.AUTO_SYNC_WEAR_OS] ?: true,
+            playUiCollapsed = prefs[Keys.PLAY_UI_COLLAPSED] ?: false,
+            keepRunningScreenOff = prefs[Keys.KEEP_RUNNING_SCREEN_OFF] ?: false,
+            attentionCallNotifications = prefs[Keys.ATTENTION_CALL_NOTIFICATIONS] ?: false
         )
     }
 
@@ -124,6 +146,26 @@ class SettingsStore(private val context: Context) {
 
     suspend fun updateLcdStyle(style: LcdStyleConfig) {
         context.dataStore.edit { it[Keys.LCD_STYLE_JSON] = json.encodeToString(style) }
+    }
+
+    suspend fun updateDeviceLcdStyle(gameId: String, style: LcdStyleConfig) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DEVICE_LCD_STYLES_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, LcdStyleConfig>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            current[gameId] = style
+            prefs[Keys.DEVICE_LCD_STYLES_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun resetDeviceLcdStyle(gameId: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DEVICE_LCD_STYLES_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, LcdStyleConfig>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            current.remove(gameId)
+            prefs[Keys.DEVICE_LCD_STYLES_JSON] = json.encodeToString(current)
+        }
     }
 
     suspend fun updateGlobalControls(settings: GlobalControlSettings) {
@@ -210,5 +252,17 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoSyncWearOs(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_SYNC_WEAR_OS] = enabled }
+    }
+
+    suspend fun setPlayUiCollapsed(collapsed: Boolean) {
+        context.dataStore.edit { it[Keys.PLAY_UI_COLLAPSED] = collapsed }
+    }
+
+    suspend fun setKeepRunningScreenOff(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.KEEP_RUNNING_SCREEN_OFF] = enabled }
+    }
+
+    suspend fun setAttentionCallNotifications(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ATTENTION_CALL_NOTIFICATIONS] = enabled }
     }
 }

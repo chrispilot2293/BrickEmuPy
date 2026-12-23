@@ -117,11 +117,6 @@
         </receiver>
 
         <service
-            android:name="com.brickemupy.wear.WearBackgroundService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
-
-        <service
             android:name="com.brickemupy.wear.WearSyncListenerService"
             android:exported="true">
             <intent-filter>

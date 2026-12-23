@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,10 +77,17 @@ fun LcdColorsScreen(
     viewModel: EmulatorViewModel,
     modifier: Modifier = Modifier
 ) {
-    val style = uiState.prefs.lcdStyle
+    val activeGame = uiState.activeGame
+    var editGlobalDefault by remember(activeGame?.id) { mutableStateOf(activeGame == null) }
+    val style = if (editGlobalDefault) uiState.prefs.lcdStyle else uiState.activeLcdStyle
+    val hasPerDeviceOverride = activeGame != null && uiState.prefs.hasCustomLcdStyle(activeGame.id)
     val cs = MaterialTheme.colorScheme
     var selectedSlotIndex by remember { mutableIntStateOf(0) }
     val selectedSlot = EditableColorSlot.entries[selectedSlotIndex]
+
+    fun updateStyle(transform: (LcdStyleConfig) -> LcdStyleConfig) {
+        viewModel.updateLcdStyle(forGlobalDefault = editGlobalDefault, transform = transform)
+    }
 
     val effectiveActiveColor = if (style.useDynamicMaterialColor) {
         cs.onPrimaryContainer
@@ -108,10 +116,70 @@ fun LcdColorsScreen(
             Column {
                 Text("LCD Pixel Colors", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    text = "Customize active pixel ink, ghost segments, drop shadow, and screen backlight tint.",
+                    text = if (!editGlobalDefault && activeGame != null) {
+                        "Editing colors for ${activeGame.displayName} only."
+                    } else {
+                        "Editing default colors used by devices without custom settings."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant
                 )
+            }
+        }
+
+        // Per-Device vs Global Default Scope Card
+        if (activeGame != null) {
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Color Profile Scope", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = !editGlobalDefault,
+                                onClick = { editGlobalDefault = false },
+                                label = {
+                                    Text(
+                                        if (hasPerDeviceOverride) "${activeGame.displayName} (Custom)"
+                                        else activeGame.displayName
+                                    )
+                                }
+                            )
+                            FilterChip(
+                                selected = editGlobalDefault,
+                                onClick = { editGlobalDefault = true },
+                                label = { Text("Default (Other Devices)") }
+                            )
+                        }
+                        if (!editGlobalDefault) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (hasPerDeviceOverride) {
+                                    androidx.compose.material3.OutlinedButton(
+                                        onClick = { viewModel.resetActiveDeviceLcdStyle() }
+                                    ) {
+                                        Text("Use Default Colors")
+                                    }
+                                }
+                                androidx.compose.material3.FilledTonalButton(
+                                    onClick = { viewModel.applyActiveLcdStyleToDefault() }
+                                ) {
+                                    Text("Set as Default")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -147,7 +215,7 @@ fun LcdColorsScreen(
                                 color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
                                 border = if (selected) BorderStroke(2.dp, cs.primary) else null,
                                 modifier = Modifier.clickable {
-                                    viewModel.updateLcdStyle { cur -> preset.toConfig(cur) }
+                                    updateStyle { cur -> preset.toConfig(cur) }
                                 }
                             ) {
                                 Row(
@@ -193,7 +261,7 @@ fun LcdColorsScreen(
 
             fun applySlotColor(newArgb: Int) {
                 val packed = (newArgb.toLong() and 0xFFFFFFFFL) or 0xFF000000L
-                viewModel.updateLcdStyle { cur ->
+                updateStyle { cur ->
                     when (selectedSlot) {
                         EditableColorSlot.ACTIVE_PIXEL -> cur.copy(
                             presetId = "custom",
@@ -347,7 +415,7 @@ fun LcdColorsScreen(
                         subtitle = "Tint the faceplate reflector with your chosen backlight color",
                         checked = style.useCustomReflector,
                         onCheckedChange = { checked ->
-                            viewModel.updateLcdStyle { it.copy(useCustomReflector = checked) }
+                            updateStyle { it.copy(useCustomReflector = checked) }
                         }
                     )
 
@@ -356,7 +424,7 @@ fun LcdColorsScreen(
                         subtitle = "Authentic liquid-crystal shadow depth on reflector",
                         checked = style.shadowEnabled,
                         onCheckedChange = { checked ->
-                            viewModel.updateLcdStyle { it.copy(shadowEnabled = checked) }
+                            updateStyle { it.copy(shadowEnabled = checked) }
                         }
                     )
 
@@ -364,21 +432,21 @@ fun LcdColorsScreen(
                     Text("Motion Blur (${(style.motionBlur * 100).roundToInt()}%)", style = MaterialTheme.typography.labelLarge)
                     Slider(
                         value = style.motionBlur,
-                        onValueChange = { v -> viewModel.updateLcdStyle { it.copy(motionBlur = v) } },
+                        onValueChange = { v -> updateStyle { it.copy(motionBlur = v) } },
                         valueRange = 0f..0.90f
                     )
 
                     Text("Ghost Segment Visibility (${(style.ghostOpacity * 100).roundToInt()}%)", style = MaterialTheme.typography.labelLarge)
                     Slider(
                         value = style.ghostOpacity,
-                        onValueChange = { v -> viewModel.updateLcdStyle { it.copy(ghostOpacity = v) } },
+                        onValueChange = { v -> updateStyle { it.copy(ghostOpacity = v) } },
                         valueRange = 0f..0.35f
                     )
 
                     Text("Pixel Ink Contrast (${(style.pixelContrast * 100).roundToInt()}%)", style = MaterialTheme.typography.labelLarge)
                     Slider(
                         value = style.pixelContrast,
-                        onValueChange = { v -> viewModel.updateLcdStyle { it.copy(pixelContrast = v) } },
+                        onValueChange = { v -> updateStyle { it.copy(pixelContrast = v) } },
                         valueRange = 0.55f..1.0f
                     )
 
@@ -386,7 +454,7 @@ fun LcdColorsScreen(
                         Text("Shadow Depth (${style.shadowOffset.roundToInt()} px)", style = MaterialTheme.typography.labelLarge)
                         Slider(
                             value = style.shadowOffset,
-                            onValueChange = { v -> viewModel.updateLcdStyle { it.copy(shadowOffset = v) } },
+                            onValueChange = { v -> updateStyle { it.copy(shadowOffset = v) } },
                             valueRange = 1f..14f
                         )
                     }

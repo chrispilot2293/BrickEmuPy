@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CenterFocusWeak
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -42,6 +43,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -57,6 +61,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -94,6 +99,7 @@ fun PlayScreen(
     val colorScheme = MaterialTheme.colorScheme
     val dynamicPixelArgb = colorScheme.onPrimaryContainer.toArgb()
     val dynamicReflectorArgb = colorScheme.primaryContainer.toArgb()
+    val uiCollapsed = uiState.prefs.playUiCollapsed && !uiState.isEditingOverlay && uiState.missingRomPrompt == null
 
     Box(
         modifier = modifier
@@ -113,7 +119,10 @@ fun PlayScreen(
             AndroidView(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 56.dp, bottom = 78.dp),
+                    .padding(
+                        top = if (uiCollapsed) 8.dp else 56.dp,
+                        bottom = if (uiCollapsed) 10.dp else 78.dp
+                    ),
                 factory = { ctx ->
                     BrickHandheldView(ctx).apply {
                         onButtonPressed = { id -> viewModel.pressButton(id) }
@@ -124,7 +133,7 @@ fun PlayScreen(
                 update = { view ->
                     view.resolvedDynamicPixelColor = dynamicPixelArgb
                     view.resolvedDynamicReflectorColor = dynamicReflectorArgb
-                    view.lcdStyle = uiState.prefs.lcdStyle
+                    view.lcdStyle = uiState.activeLcdStyle
                     view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
                     view.controlSettings = uiState.prefs.globalControls
                     view.scene = uiState.activeScene
@@ -136,9 +145,9 @@ fun PlayScreen(
             }
         }
 
-        // 2. Top Expressive Game Header Pill (hidden while drag-editing overlay so editor card has room)
+        // 2. Top Expressive Game Header Pill (hidden when UI is collapsed or while drag-editing overlay)
         AnimatedVisibility(
-            visible = !uiState.isEditingOverlay,
+            visible = !uiState.isEditingOverlay && !uiCollapsed,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -216,6 +225,13 @@ fun PlayScreen(
                                     tint = colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+                        IconButton(onClick = { viewModel.setPlayUiCollapsed(true) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.UnfoldLess,
+                                contentDescription = "Collapse UI into FABs",
+                                tint = colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -443,9 +459,9 @@ fun PlayScreen(
             }
         }
 
-        // 7. Material 3 Expressive HorizontalFloatingToolbar at Bottom
+        // 7. Material 3 Expressive HorizontalFloatingToolbar at Bottom (hidden when collapsed into FABs)
         AnimatedVisibility(
-            visible = !uiState.isEditingOverlay && uiState.missingRomPrompt == null,
+            visible = !uiState.isEditingOverlay && !uiCollapsed && uiState.missingRomPrompt == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -512,6 +528,50 @@ fun PlayScreen(
                 }
             }
         }
+
+        // 8. Collapsed Minimal-UI FABs for all 3 menu sections (Library, LCD Colors, Controls) + Expand UI
+        AnimatedVisibility(
+            visible = uiCollapsed,
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 12.dp, end = 12.dp)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.End
+            ) {
+                SmallFloatingActionButton(
+                    onClick = { viewModel.setPlayUiCollapsed(false) },
+                    containerColor = colorScheme.primaryContainer.copy(alpha = 0.92f),
+                    contentColor = colorScheme.onPrimaryContainer
+                ) {
+                    Icon(Icons.Rounded.UnfoldMore, contentDescription = "Expand Play UI")
+                }
+                SmallFloatingActionButton(
+                    onClick = { viewModel.navigateTo(AppDestination.LIBRARY) },
+                    containerColor = colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                    contentColor = colorScheme.onSurface
+                ) {
+                    Icon(Icons.Rounded.Apps, contentDescription = "Library")
+                }
+                SmallFloatingActionButton(
+                    onClick = { viewModel.navigateTo(AppDestination.COLORS) },
+                    containerColor = colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                    contentColor = colorScheme.onSurface
+                ) {
+                    Icon(Icons.Rounded.Palette, contentDescription = "LCD Colors")
+                }
+                SmallFloatingActionButton(
+                    onClick = { viewModel.navigateTo(AppDestination.CONTROLS) },
+                    containerColor = colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                    contentColor = colorScheme.onSurface
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = "Controls & Settings")
+                }
+            }
+        }
     }
 
     // Quick Live LCD Pixel Color Bottom Sheet right over the running game!
@@ -540,7 +600,7 @@ private fun QuickLcdColorSheet(
     viewModel: EmulatorViewModel,
     onOpenFullStudio: () -> Unit
 ) {
-    val style = uiState.prefs.lcdStyle
+    val style = uiState.activeLcdStyle
 
     Column(
         modifier = Modifier
@@ -553,7 +613,16 @@ private fun QuickLcdColorSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Quick LCD Pixel Colors", style = MaterialTheme.typography.titleLarge)
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Quick LCD Pixel Colors", style = MaterialTheme.typography.titleLarge)
+                uiState.activeGame?.let { g ->
+                    Text(
+                        text = "${g.displayName} (Per-Device)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
             FilledTonalButton(onClick = onOpenFullStudio) {
                 Text("Full Picker")
             }

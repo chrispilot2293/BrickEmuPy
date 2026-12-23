@@ -36,6 +36,7 @@ class WearSyncListenerService : WearableListenerService() {
         const val PATH_WATCHFACE_SUB = "/brickemupy/watchface/sub"
         const val PATH_MIRROR_SWITCH_GAME = "/brickemupy/mirror/switch_game"
         const val PATH_PLAYABLE_CATALOG = "/brickemupy/sync/catalog"
+        const val PATH_ATTENTION_ALERT = "/brickemupy/alert/attention"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -73,12 +74,19 @@ class WearSyncListenerService : WearableListenerService() {
                     WearSyncBus.notifyCatalogUpdated()
                 }
             }
+            PATH_ATTENTION_ALERT -> {
+                val raw = messageEvent.data.toString(Charsets.UTF_8)
+                val parts = raw.split("|", limit = 2)
+                val deviceName = parts.getOrNull(0)?.ifBlank { "Emugotchi" } ?: "Emugotchi"
+                val detail = parts.getOrNull(1)?.ifBlank { "Needs your attention!" } ?: "Needs your attention!"
+                WearAttentionNotifier.notifyAttentionCall(applicationContext, deviceName, detail)
+            }
             PATH_LIVE_COLOR -> {
                 if (messageEvent.data.isEmpty()) return
-                if (WearRuntimeManager.isLiveListenerActive()) return
                 val store = WearSyncedStore(applicationContext)
                 if (!store.liveMirrorMode) return
                 val copy = messageEvent.data.copyOf()
+                WearSyncBus.notifyLiveColor(copy)
                 WatchFaceLiveUpdater.notifyFreshVramArrived()
                 val activeId = store.activeGameId
                 if (activeId != null) {
@@ -88,12 +96,12 @@ class WearSyncListenerService : WearableListenerService() {
             }
             PATH_LIVE_VRAM -> {
                 if (messageEvent.data.isEmpty()) return
-                if (WearRuntimeManager.isLiveListenerActive()) return
                 val store = WearSyncedStore(applicationContext)
                 // In Standalone mode, phone state/VRAM syncing is completely disabled!
                 if (!store.liveMirrorMode) return
 
                 val copy = messageEvent.data.copyOf()
+                WearSyncBus.notifyLiveVram(copy)
                 WatchFaceLiveUpdater.notifyFreshVramArrived()
 
                 val activeId = store.activeGameId

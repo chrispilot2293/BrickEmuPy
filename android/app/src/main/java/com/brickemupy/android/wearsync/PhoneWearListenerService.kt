@@ -120,14 +120,9 @@ class PhoneWearListenerService : WearableListenerService() {
                 val enabled = messageEvent.data.toString(Charsets.UTF_8) != "0"
                 PhoneWearMirrorHub.setWatchFaceSubscribed(nodeId, enabled)
                 if (enabled) {
-                    if (!PhoneWearMirrorHub.isMainAppForeground() && !PhoneWearMirrorHub.hasMirrorWatches()) {
-                        PhoneWearMirrorService.startForWatch(applicationContext, nodeId)
-                    }
                     scope.launch {
                         handleWatchFaceCommandOrTick(nodeId, cmd = "", isButtonCmd = false)
                     }
-                } else if (!PhoneWearMirrorHub.hasMirrorWatches() && !PhoneWearMirrorHub.hasWatchFaceSubscribers()) {
-                    PhoneWearMirrorService.stopMirror(applicationContext)
                 }
             }
 
@@ -141,9 +136,6 @@ class PhoneWearListenerService : WearableListenerService() {
 
             WearSyncManager.PATH_WATCHFACE_TICK -> {
                 PhoneWearMirrorHub.setWatchFaceSubscribed(nodeId, true)
-                if (!PhoneWearMirrorHub.isMainAppForeground() && !PhoneWearMirrorHub.hasMirrorWatches()) {
-                    PhoneWearMirrorService.startForWatch(applicationContext, nodeId)
-                }
                 scope.launch {
                     handleWatchFaceCommandOrTick(nodeId, cmd = "", isButtonCmd = false)
                 }

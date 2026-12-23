@@ -106,11 +106,11 @@ object PhoneWearMirrorHub {
     @Volatile
     private var lastAudioContext: Context? = null
 
-    private const val MIN_BT_VRAM_INTERVAL_MS = 50L     // ~20 FPS over Bluetooth
-    private const val MIN_NET_VRAM_INTERVAL_MS = 45L    // ~22 FPS over Direct Wi-Fi / Network TCP
-    private const val MIN_CLOUD_VRAM_INTERVAL_MS = 120L // ~8 FPS adaptive cadence for Cloud Sync (Wi-Fi / Mobile LTE)
-    private const val MIN_WATCHFACE_PUSH_INTERVAL_MS = 50L // ~20 FPS live Watch Face updates when watch screen is awake!
-    private const val MIN_COLOR_FRAME_INTERVAL_MS = 80L // ~12.5 FPS compressed 128x128 RGB Color Tamagotchi stream
+    private const val MIN_BT_VRAM_INTERVAL_MS = 55L     // ~18 FPS over Bluetooth
+    private const val MIN_NET_VRAM_INTERVAL_MS = 48L    // ~20 FPS over Direct Wi-Fi / Network TCP
+    private const val MIN_CLOUD_VRAM_INTERVAL_MS = 140L // ~7 FPS adaptive cadence for Cloud Sync (Wi-Fi / Mobile LTE)
+    private const val MIN_WATCHFACE_PUSH_INTERVAL_MS = 320L // ~3 FPS gentle live Watch Face updates without flooding BT
+    private const val MIN_COLOR_FRAME_INTERVAL_MS = 95L // ~10.5 FPS compressed 128x128 RGB Color Tamagotchi stream
     private const val AUDIO_COALESCE_FAST_MS = 75L      // Lets full SPLB32 beep runs collapse into 1 tiny 40-byte event!
     private const val AUDIO_COALESCE_CLOUD_MS = 100L    // Cloud Sync (Wi-Fi / Mobile LTE)
     private const val AUDIO_IMMEDIATE_FLUSH_BYTES = 16384
@@ -435,6 +435,24 @@ object PhoneWearMirrorHub {
     }
 
     fun getLastKnownColorFrame(): ByteArray? = lastKnownColorFrame?.copyOf()
+
+    fun broadcastAttentionAlert(context: Context, deviceName: String, detail: String) {
+        val payload = "$deviceName|$detail".toByteArray(Charsets.UTF_8)
+        val appCtx = context.applicationContext
+        val targets = (mirrorNodes + watchFaceSubNodes).distinct()
+        val client = Wearable.getMessageClient(appCtx)
+        if (targets.isNotEmpty()) {
+            for (nodeId in targets) {
+                client.sendMessage(nodeId, WearSyncManager.PATH_ATTENTION_ALERT, payload)
+            }
+        } else {
+            Wearable.getNodeClient(appCtx).connectedNodes.addOnSuccessListener { nodes ->
+                for (n in nodes) {
+                    client.sendMessage(n.id, WearSyncManager.PATH_ATTENTION_ALERT, payload)
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -461,6 +479,7 @@ class WearSyncManager(private val context: Context) {
         const val PATH_WATCHFACE_SUB = "/brickemupy/watchface/sub"
         const val PATH_MIRROR_SWITCH_GAME = "/brickemupy/mirror/switch_game"
         const val PATH_PLAYABLE_CATALOG = "/brickemupy/sync/catalog"
+        const val PATH_ATTENTION_ALERT = "/brickemupy/alert/attention"
     }
 
     suspend fun queryPairedWatches(): List<PairedWatchInfo> = withContext(Dispatchers.IO) {
@@ -595,7 +614,7 @@ class WearSyncManager(private val context: Context) {
             val resId = context.resources.getIdentifier("android_wear_micro_apk", "raw", context.packageName)
             if (resId == 0) return null
             val outDir = File(context.cacheDir, "wear_apk_export").apply { mkdirs() }
-            val outFile = File(outDir, "Emugotchi-WearOS-v2.0.1-signed.apk")
+            val outFile = File(outDir, "Emugotchi-WearOS-v2.1.0-signed.apk")
             context.resources.openRawResource(resId).use { input ->
                 outFile.outputStream().use { output -> input.copyTo(output) }
             }

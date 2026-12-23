@@ -14,7 +14,9 @@ import com.brickemupy.android.data.AppPreferencesState
 import com.brickemupy.android.data.GameRepository
 import com.brickemupy.android.data.MissingRomException
 import com.brickemupy.android.data.SettingsStore
+import com.brickemupy.android.emulation.AttentionCallDetector
 import com.brickemupy.android.emulation.AudioEngine
+import com.brickemupy.android.util.EmugotchiKeepAliveService
 import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.emulation.EmulatorCallbacks
 import com.brickemupy.android.emulation.TamaColorCallbacks
@@ -27,6 +29,7 @@ import com.brickemupy.android.model.HapticStrength
 import com.brickemupy.android.model.LcdStyleConfig
 import com.brickemupy.android.renderer.BrickHandheldView
 import com.brickemupy.android.renderer.BrickSvgScene
+import com.brickemupy.android.util.PhoneAttentionNotifier
 import com.brickemupy.android.wearsync.PairedWatchInfo
 import com.brickemupy.android.wearsync.PhoneWearMirrorHub
 import com.brickemupy.android.wearsync.PhoneWearMirrorService
@@ -84,6 +87,9 @@ data class EmulatorUiState(
         get() = activeGame?.let { g ->
             prefs.profileFor(g.id, g.buttons.map { it.name })
         }
+
+    val activeLcdStyle: LcdStyleConfig
+        get() = prefs.lcdStyleFor(activeGame?.id)
 }
 
 class EmulatorViewModel(application: Application) : AndroidViewModel(application) {
@@ -99,6 +105,18 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     private val _uiState = MutableStateFlow(EmulatorUiState())
     val uiState: StateFlow<EmulatorUiState> = _uiState.asStateFlow()
+
+    private val attentionDetector = AttentionCallDetector { reason ->
+        val active = _uiState.value.activeGame ?: return@AttentionCallDetector
+        if (_uiState.value.prefs.attentionCallNotifications) {
+            PhoneAttentionNotifier.notifyAttentionCall(
+                context = appContext,
+                gameId = active.id,
+                deviceName = active.displayName,
+                detail = reason
+            )
+        }
+    }
 
     private var handheldViewRef: WeakReference<BrickHandheldView>? = null
     private val activeHardwareKeys = mutableSetOf<Int>()
@@ -132,6 +150,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             settingsStore.stateFlow.collect { prefs ->
                 audioEngine.setMuted(prefs.audioMuted)
                 audioEngine.setVolume(prefs.audioVolume)
+                attentionDetector.setEnabled(prefs.attentionCallNotifications)
                 _uiState.update { it.copy(prefs = prefs) }
             }
         }
@@ -340,6 +359,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 try {
                     val prepared = repository.prepareSession(entry, prefs)
                     val savedState = withContext(Dispatchers.IO) { repository.loadStateBytes(entry.id) }
+                    attentionDetector.resetForSession(
+                        prepared.svgScene,
+                        hasDedicatedAttentionIcon = !entry.isColorTama
+                    )
 
                     _uiState.update {
                         it.copy(
@@ -399,11 +422,6 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             }
                         }
                     }
-
-                    // Safely recycle old scene bitmaps after new scene is active
-                    if (oldScene != null && oldScene !== prepared.svgScene) {
-                        oldScene.recycle()
-                    }
                 } catch (missing: MissingRomException) {
                     _uiState.update {
                         it.copy(
@@ -415,7 +433,6 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             errorMessage = null
                         )
                     }
-                    oldScene?.recycle()
                 } catch (e: Exception) {
                     _uiState.update {
                         it.copy(
@@ -426,7 +443,6 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             errorMessage = e.message ?: "Failed to start ${entry.displayName}"
                         )
                     }
-                    oldScene?.recycle()
                 }
             }
         }
@@ -434,13 +450,12 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     /**
      * Saves progress cleanly and completely kills the currently running ROM (CPU thread, audio,
-     * background mirror, and live widget runner).
+     * background mirror, screen-off keep-alive, and live widget runner).
      */
     fun stopEmulation() {
         viewModelScope.launch {
             sessionMutex.withLock {
                 val active = _uiState.value.activeGame
-                val oldScene = _uiState.value.activeScene
                 withContext(Dispatchers.IO) {
                     if (active != null) {
                         exportCurrentStateBytes()?.let { repository.saveStateBytes(active.id, it) }
@@ -450,6 +465,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     bridge.stopSession()
                     isColorSessionActive = false
                     audioEngine.reset()
+                    EmugotchiKeepAliveService.stop(appContext)
                     PhoneWearMirrorService.stopMirror(appContext)
                     PhoneWearMirrorHub.broadcastAudioReset(appContext)
                     PhoneWearMirrorHub.clearLastKnownVram()
@@ -468,7 +484,6 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                         statusMessage = active?.let { g -> "Stopped ${g.displayName}" } ?: "Handheld stopped"
                     )
                 }
-                oldScene?.recycle()
             }
         }
     }
@@ -478,7 +493,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             handheldViewRef?.get()?.updateColorFrame(pixelsArgb, width, height)
             if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
                 val now = android.os.SystemClock.uptimeMillis()
-                if (now - lastColorWearPushMs >= 80L) {
+                if (now - lastColorWearPushMs >= 95L) {
                     lastColorWearPushMs = now
                     val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 70)
                     PhoneWearMirrorHub.broadcastColorFrame(appContext, jpg, gameId = gameId)
@@ -487,6 +502,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
 
         override fun onAudioBatch(packedEvents: ByteArray) {
+            attentionDetector.onAudioBatch(packedEvents)
             if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
                 PhoneWearMirrorHub.broadcastAudio(appContext, packedEvents)
             } else {
@@ -517,6 +533,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
         override fun onVram(vram: ByteArray) {
             latestVramBytes = vram
+            attentionDetector.onVram(vram)
             handheldViewRef?.get()?.updateVram(vram)
             if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
                 PhoneWearMirrorHub.broadcastVram(appContext, vram, gameId = gameId)
@@ -531,6 +548,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
 
         override fun onAudioBatch(packedEvents: ByteArray) {
+            attentionDetector.onAudioBatch(packedEvents)
             if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
                 PhoneWearMirrorHub.broadcastAudio(appContext, packedEvents)
             } else {
@@ -568,6 +586,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         val nextPaused = !state.isPaused
         _uiState.update { it.copy(isPaused = nextPaused, pressedButtonIds = emptySet()) }
         if (nextPaused) {
+            EmugotchiKeepAliveService.stop(appContext)
             if (isColorSessionActive) colorSession.pause() else bridge.pause()
             audioEngine.reset()
             PhoneWearMirrorHub.broadcastAudioReset(appContext)
@@ -591,11 +610,22 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onActivityPaused() {
-        PhoneWearMirrorHub.setMainAppForeground(false)
         val state = _uiState.value
         val active = state.activeGame
         val haltedByUser = state.isPaused || state.isStopped
+        val keepScreenOff = state.prefs.keepRunningScreenOff && !haltedByUser && active != null && state.missingRomPrompt == null
 
+        if (keepScreenOff && active != null) {
+            // Keep CPU + audio + Attention Call detector alive while phone screen is locked/off!
+            EmugotchiKeepAliveService.start(appContext, active.displayName)
+            viewModelScope.launch(Dispatchers.IO) {
+                exportCurrentStateBytes()?.let { repository.saveStateBytes(active.id, it) }
+                latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
+            }
+            return
+        }
+
+        PhoneWearMirrorHub.setMainAppForeground(false)
         if (!haltedByUser && active != null) {
             if (isColorSessionActive) colorSession.pause() else bridge.pause()
             audioEngine.reset()
@@ -645,6 +675,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun onActivityResumed() {
         PhoneWearMirrorHub.setMainAppForeground(true)
         PhoneWearMirrorService.stopMirror(appContext)
+        EmugotchiKeepAliveService.stop(appContext)
         val state = _uiState.value
         if (!state.isPaused && !state.isStopped && state.activeGame != null && state.missingRomPrompt == null) {
             if (isColorSessionActive) {
@@ -794,6 +825,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     // --- Button Input + Haptics ---
     fun pressButton(buttonId: String) {
         if (_uiState.value.isPaused || _uiState.value.isStopped) return
+        attentionDetector.onUserInput()
         if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
             PhoneWearMirrorHub.setAudioRoutedToWatch(false)
             PhoneWearMirrorHub.broadcastAudioReset(appContext)
@@ -813,6 +845,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     private fun pressButtonFromWatch(buttonId: String) {
         if (_uiState.value.isPaused || _uiState.value.isStopped) return
+        attentionDetector.onUserInput()
         val wasRouted = PhoneWearMirrorHub.shouldRouteAudioToWatch()
         PhoneWearMirrorHub.setAudioRoutedToWatch(true)
         if (!wasRouted) {
@@ -886,10 +919,57 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         return false
     }
 
-    // --- LCD Pixel Color & Display Settings ---
-    fun updateLcdStyle(transform: (LcdStyleConfig) -> LcdStyleConfig) {
-        val updated = transform(_uiState.value.prefs.lcdStyle)
-        viewModelScope.launch { settingsStore.updateLcdStyle(updated) }
+    // --- Per-Device & Default LCD Pixel Color Settings ---
+    fun updateLcdStyle(
+        forGlobalDefault: Boolean = false,
+        transform: (LcdStyleConfig) -> LcdStyleConfig
+    ) {
+        val state = _uiState.value
+        val activeId = state.activeGame?.id
+        if (!forGlobalDefault && activeId != null) {
+            val updated = transform(state.prefs.lcdStyleFor(activeId))
+            viewModelScope.launch { settingsStore.updateDeviceLcdStyle(activeId, updated) }
+        } else {
+            val updated = transform(state.prefs.lcdStyle)
+            viewModelScope.launch { settingsStore.updateLcdStyle(updated) }
+        }
+    }
+
+    fun resetActiveDeviceLcdStyle() {
+        val active = _uiState.value.activeGame ?: return
+        viewModelScope.launch {
+            settingsStore.resetDeviceLcdStyle(active.id)
+            _uiState.update { it.copy(statusMessage = "${active.displayName} now uses default LCD colors") }
+        }
+    }
+
+    fun applyActiveLcdStyleToDefault() {
+        val active = _uiState.value.activeGame ?: return
+        val style = _uiState.value.activeLcdStyle
+        viewModelScope.launch {
+            settingsStore.updateLcdStyle(style)
+            _uiState.update { it.copy(statusMessage = "Saved ${active.displayName}'s LCD colors as default") }
+        }
+    }
+
+    fun setPlayUiCollapsed(collapsed: Boolean) {
+        viewModelScope.launch { settingsStore.setPlayUiCollapsed(collapsed) }
+    }
+
+    fun setKeepRunningScreenOff(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setKeepRunningScreenOff(enabled) }
+        if (!enabled) {
+            EmugotchiKeepAliveService.stop(appContext)
+        }
+    }
+
+    fun setAttentionCallNotifications(enabled: Boolean) {
+        attentionDetector.setEnabled(enabled)
+        viewModelScope.launch { settingsStore.setAttentionCallNotifications(enabled) }
+    }
+
+    fun setStatusMessage(msg: String) {
+        _uiState.update { it.copy(statusMessage = msg) }
     }
 
     // --- Control Customization & Overlay Layout Editing ---
@@ -1049,9 +1129,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
         PhoneWearMirrorHub.setMainAppForeground(false)
         PhoneWearMirrorHub.registerForegroundInputHandler(null)
+        EmugotchiKeepAliveService.stop(appContext)
         colorSession.stop()
         bridge.stopSession()
         audioEngine.stop()
-        _uiState.value.activeScene?.recycle()
     }
 }

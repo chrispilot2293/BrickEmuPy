@@ -89,6 +89,12 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- Optional Screen-Off Emulation Keep-Alive Foreground Service -->
+        <service
+            android:name=".util.EmugotchiKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <!-- Wearable Data Layer listener receiving state updates & sync requests from paired Wear OS watches -->
         <service
             android:name=".wearsync.PhoneWearListenerService"

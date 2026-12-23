@@ -376,7 +376,7 @@ class BrickWidgetProvider : AppWidgetProvider() {
                     outWidth = pxW,
                     outHeight = pxH,
                     vram = vram,
-                    style = prefs.lcdStyle,
+                    style = prefs.lcdStyleFor(targetGame.id),
                     fullScreenLcd = fullScreenLcd
                 )
 

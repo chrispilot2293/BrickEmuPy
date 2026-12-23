@@ -11,6 +11,7 @@ import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Palette
@@ -28,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.brickemupy.android.model.BrickGameEntry
 import com.brickemupy.android.ui.AppDestination
@@ -86,6 +88,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Notification permission launcher (Android 13+ for Attention Call alerts)
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            viewModel.setStatusMessage("Notification permission denied — enable in Android Settings for attention alerts")
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.brickemupy.android.widget.BrickWidgetLiveService.pauseForMainApp(applicationContext)
@@ -113,7 +136,8 @@ class MainActivity : ComponentActivity() {
                         if (shareIntent != null) {
                             startActivity(Intent.createChooser(shareIntent, "Install / Send Wear OS Companion APK"))
                         }
-                    }
+                    },
+                    onRequestNotificationPermission = { requestNotificationPermissionIfNeeded() }
                 )
             }
         }
@@ -161,7 +185,8 @@ private fun BrickEmuRootScaffold(
     onOpenDocumentPicker: () -> Unit,
     onOpenFolderPicker: () -> Unit,
     onPickRomForGame: (BrickGameEntry, Boolean) -> Unit,
-    onShareWearApk: () -> Unit
+    onShareWearApk: () -> Unit,
+    onRequestNotificationPermission: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -174,70 +199,84 @@ private fun BrickEmuRootScaffold(
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            if (!uiState.isEditingOverlay) {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = uiState.destination == AppDestination.PLAY,
-                        onClick = { viewModel.navigateTo(AppDestination.PLAY) },
-                        icon = { Icon(Icons.Rounded.SportsEsports, contentDescription = null) },
-                        label = { Text(AppDestination.PLAY.label) }
+    val hideBottomNav = uiState.isEditingOverlay ||
+        (uiState.destination == AppDestination.PLAY && uiState.prefs.playUiCollapsed)
+
+    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            bottomBar = {
+                if (!hideBottomNav) {
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = uiState.destination == AppDestination.PLAY,
+                            onClick = { viewModel.navigateTo(AppDestination.PLAY) },
+                            icon = { Icon(Icons.Rounded.SportsEsports, contentDescription = null) },
+                            label = { Text(AppDestination.PLAY.label) }
+                        )
+                        NavigationBarItem(
+                            selected = uiState.destination == AppDestination.LIBRARY,
+                            onClick = { viewModel.navigateTo(AppDestination.LIBRARY) },
+                            icon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
+                            label = { Text(AppDestination.LIBRARY.label) }
+                        )
+                        NavigationBarItem(
+                            selected = uiState.destination == AppDestination.COLORS,
+                            onClick = { viewModel.navigateTo(AppDestination.COLORS) },
+                            icon = { Icon(Icons.Rounded.Palette, contentDescription = null) },
+                            label = { Text(AppDestination.COLORS.label) }
+                        )
+                        NavigationBarItem(
+                            selected = uiState.destination == AppDestination.CONTROLS,
+                            onClick = { viewModel.navigateTo(AppDestination.CONTROLS) },
+                            icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                            label = { Text(AppDestination.CONTROLS.label) }
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Crossfade(
+                targetState = uiState.destination,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                label = "navCrossfade"
+            ) { dest ->
+                when (dest) {
+                    AppDestination.PLAY -> PlayScreen(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        onPickRomForGame = onPickRomForGame
                     )
-                    NavigationBarItem(
-                        selected = uiState.destination == AppDestination.LIBRARY,
-                        onClick = { viewModel.navigateTo(AppDestination.LIBRARY) },
-                        icon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
-                        label = { Text(AppDestination.LIBRARY.label) }
+                    AppDestination.LIBRARY -> LibraryScreen(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        onOpenDocumentPicker = onOpenDocumentPicker,
+                        onOpenFolderPicker = onOpenFolderPicker,
+                        onPickRomForGame = onPickRomForGame
                     )
-                    NavigationBarItem(
-                        selected = uiState.destination == AppDestination.COLORS,
-                        onClick = { viewModel.navigateTo(AppDestination.COLORS) },
-                        icon = { Icon(Icons.Rounded.Palette, contentDescription = null) },
-                        label = { Text(AppDestination.COLORS.label) }
+                    AppDestination.COLORS -> LcdColorsScreen(
+                        uiState = uiState,
+                        viewModel = viewModel
                     )
-                    NavigationBarItem(
-                        selected = uiState.destination == AppDestination.CONTROLS,
-                        onClick = { viewModel.navigateTo(AppDestination.CONTROLS) },
-                        icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
-                        label = { Text(AppDestination.CONTROLS.label) }
+                    AppDestination.CONTROLS -> ControlsScreen(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        onShareWearApk = onShareWearApk,
+                        onRequestNotificationPermission = onRequestNotificationPermission
                     )
                 }
             }
         }
-    ) { innerPadding ->
-        Crossfade(
-            targetState = uiState.destination,
+
+        // Top-anchored SnackbarHost so Clock Sync & status toasts never cover bottom emulator controls!
+        SnackbarHost(
+            hostState = snackbarHostState,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            label = "navCrossfade"
-        ) { dest ->
-            when (dest) {
-                AppDestination.PLAY -> PlayScreen(
-                    uiState = uiState,
-                    viewModel = viewModel,
-                    onPickRomForGame = onPickRomForGame
-                )
-                AppDestination.LIBRARY -> LibraryScreen(
-                    uiState = uiState,
-                    viewModel = viewModel,
-                    onOpenDocumentPicker = onOpenDocumentPicker,
-                    onOpenFolderPicker = onOpenFolderPicker,
-                    onPickRomForGame = onPickRomForGame
-                )
-                AppDestination.COLORS -> LcdColorsScreen(
-                    uiState = uiState,
-                    viewModel = viewModel
-                )
-                AppDestination.CONTROLS -> ControlsScreen(
-                    uiState = uiState,
-                    viewModel = viewModel,
-                    onShareWearApk = onShareWearApk
-                )
-            }
-        }
+                .align(androidx.compose.ui.Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        )
     }
 }

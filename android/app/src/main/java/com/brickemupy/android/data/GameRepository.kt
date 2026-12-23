@@ -570,7 +570,7 @@ class GameRepository(private val context: Context) {
             put("hasState", JsonPrimitive(stateBytes != null))
             put("hasEeprom", JsonPrimitive(eepromFile.exists()))
             put("fullScreenLcd", JsonPrimitive(prefs.fullScreenLcdMode))
-            put("lcdStyleJson", JsonPrimitive(json.encodeToString(prefs.lcdStyle)))
+            put("lcdStyleJson", JsonPrimitive(json.encodeToString(prefs.lcdStyleFor(entry.id))))
             put("syncedAtMs", JsonPrimitive(System.currentTimeMillis()))
         }.toString()
 
