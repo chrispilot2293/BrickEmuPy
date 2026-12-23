@@ -1,3 +1,3 @@
-1bac0b7bc14418162a9a35dc4e086706bfc10910b46e0439bf36fe73e4d376a7  Emugotchi-Android-v2.0.1-signed.apk
-ad64a76afb4c9ac404e184f98e8950dbacb9ae512a85e7a4548ec447a1cee41c  Emugotchi-WatchFace-v2.0.1-signed.apk
-0153f1f7ee5a0756e9429a7bf1efcf54182df6f167666b035b72bbcd9b993311  Emugotchi-WearOS-v2.0.1-signed.apk
+3ed097246ac158ff3aa53d72741c7184341bac7d9cc5386469032be3b647b60a  Emugotchi-Android-v2.1.0-signed.apk
+dc5cab85614f182aaacc18f77f3ebd0b3d7abc5ceeccc113bed573a556bca80a  Emugotchi-WearOS-v2.1.0-signed.apk
+f2413ca7c4e8405bfddcc1c869602e144bbfc45f3d2005e250bac03a42a7bdff  Emugotchi-WatchFace-v2.1.0-signed.apk
