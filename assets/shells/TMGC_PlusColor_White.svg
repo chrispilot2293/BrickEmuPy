@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" width="400" height="500">
+  <defs>
+    <radialGradient id="shellGrad" cx="38%" cy="28%" r="72%" fx="34%" fy="24%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="55%" stop-color="#f5f5f7" />
+      <stop offset="85%" stop-color="#e3e4e8" />
+      <stop offset="100%" stop-color="#cfd1d6" />
+    </radialGradient>
+
+    <linearGradient id="shellHighlight" x1="20%" y1="5%" x2="75%" y2="85%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.85" />
+      <stop offset="35%" stop-color="#ffffff" stop-opacity="0.15" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="faceplateGrad" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#cfd2d5" />
+      <stop offset="45%" stop-color="#bfc2c6" />
+      <stop offset="100%" stop-color="#adb0b5" />
+    </linearGradient>
+
+    <linearGradient id="bezelGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#b4b7bb" />
+      <stop offset="100%" stop-color="#c6c9cd" />
+    </linearGradient>
+
+    <linearGradient id="screenOffGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4e5256" />
+      <stop offset="50%" stop-color="#414549" />
+      <stop offset="100%" stop-color="#35383c" />
+    </linearGradient>
+    <linearGradient id="embossLogoGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#d2d5d9" />
+      <stop offset="50%" stop-color="#c1c4c8" />
+      <stop offset="100%" stop-color="#b0b3b8" />
+    </linearGradient>
+
+    <radialGradient id="wellGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="65%" stop-color="#7c7d82" />
+      <stop offset="100%" stop-color="#55565a" />
+    </radialGradient>
+
+    <radialGradient id="buttonGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="65%" stop-color="#f0f1f4" />
+      <stop offset="100%" stop-color="#d2d4da" />
+    </radialGradient>
+
+    <path id="tmgcPlusColorLogo" d="M 146.58,307.86 L 161.32,307.86 C 162.49,307.86 162.93,308.44 162.93,309.61 L 162.78,313.70 C 162.78,314.86 162.20,315.45 161.03,315.45 L 157.97,315.45 C 157.53,315.45 157.38,315.74 157.38,316.32 L 158.70,326.54 C 158.84,327.56 158.26,328.15 157.09,328.15 L 150.96,327.42 C 149.79,327.27 149.36,326.69 149.50,325.52 L 150.67,316.32 C 150.67,315.74 150.52,315.45 149.94,315.45 L 146.73,315.45 C 145.56,315.45 145.12,314.86 145.12,313.70 L 145.27,309.61 C 145.27,308.44 145.71,307.86 146.58,307.86 Z M 165.41,307.71 L 167.02,307.71 C 168.04,307.71 168.62,308.30 169.21,309.46 L 171.98,314.43 C 172.27,315.01 172.85,315.01 173.15,314.43 L 175.92,309.32 C 176.50,308.15 177.09,307.71 178.11,307.71 L 179.13,307.71 C 180.15,307.71 180.59,308.44 180.74,309.76 L 182.19,324.94 C 182.34,326.10 181.76,326.83 180.59,326.83 L 176.21,326.83 C 175.19,326.83 174.75,326.10 174.61,325.08 L 173.73,319.24 C 173.58,318.37 173.15,318.08 172.56,318.08 C 171.98,318.08 171.54,318.37 171.39,319.24 L 170.52,325.08 C 170.37,326.10 169.94,326.83 168.91,326.83 L 165.26,326.83 C 164.10,326.83 163.66,326.10 163.81,324.94 L 164.39,309.76 C 164.39,308.44 164.68,307.71 165.41,307.71 Z M 191.10,307.28 C 194.60,307.28 196.94,308.59 197.96,310.49 C 198.39,311.36 198.10,312.09 197.23,312.53 L 195.18,313.41 C 194.31,313.70 193.72,313.41 193.14,312.82 C 192.56,312.09 191.83,311.80 190.81,311.80 C 188.91,311.80 188.03,313.84 188.18,316.47 C 188.32,318.95 189.49,320.26 191.39,320.12 C 192.56,319.97 193.43,319.39 193.72,318.66 C 194.02,318.22 193.72,317.93 193.14,317.93 L 191.54,317.93 C 190.51,317.93 190.08,317.35 190.08,316.32 L 190.08,315.30 C 190.08,314.43 190.51,313.99 191.54,313.99 L 201.02,313.99 C 202.04,313.99 202.63,314.57 202.63,315.59 L 202.63,316.91 C 202.63,317.78 202.04,318.37 201.02,318.37 L 200.29,318.37 C 199.85,318.37 199.71,318.66 199.71,319.10 L 199.85,326.39 C 199.85,327.42 199.27,328.00 198.25,328.00 L 196.35,328.00 C 195.33,328.00 194.75,327.42 194.75,326.39 L 194.75,324.50 C 194.75,324.06 194.45,323.91 194.02,324.21 C 192.85,324.94 191.39,325.37 189.64,325.37 C 185.26,325.37 182.92,321.87 182.92,316.47 C 182.92,310.78 185.99,307.28 191.10,307.28 Z M 212.70,307.28 C 216.49,307.28 219.12,308.74 220.43,311.07 C 220.87,311.95 220.58,312.68 219.70,313.11 L 217.37,314.28 C 216.49,314.72 215.91,314.43 215.32,313.70 C 214.59,312.82 213.72,312.38 212.55,312.38 C 210.36,312.38 209.34,314.28 209.34,316.76 C 209.34,319.39 210.51,320.99 212.70,320.99 C 214.01,320.99 214.89,320.41 215.62,319.54 C 216.20,318.81 216.93,318.66 217.81,319.10 L 220.14,320.56 C 221.02,321.14 221.16,321.87 220.72,322.75 C 219.41,325.08 216.78,326.54 212.84,326.54 C 207.44,326.54 203.94,322.60 203.94,316.91 C 203.94,311.07 207.44,307.28 212.70,307.28 Z M 227.73,306.40 L 230.94,306.40 C 231.96,306.40 232.40,306.98 232.40,308.01 L 232.40,309.90 C 232.40,310.34 232.55,310.49 233.13,310.49 L 235.17,310.49 C 236.19,310.49 236.78,311.07 236.78,312.09 L 236.63,314.43 C 236.63,315.45 236.05,316.03 235.03,316.03 L 232.84,316.03 C 232.25,316.03 232.11,316.18 232.11,316.76 L 231.82,319.68 C 231.67,320.70 231.09,321.29 230.06,321.29 L 227.29,321.29 C 226.27,321.29 225.83,320.70 225.83,319.68 L 225.98,316.76 C 225.98,316.18 225.83,316.03 225.25,316.03 L 223.35,316.03 C 222.33,316.03 221.75,315.45 221.75,314.43 L 221.89,312.09 C 221.89,311.07 222.48,310.49 223.50,310.49 L 225.54,310.49 C 226.12,310.49 226.27,310.34 226.27,309.90 L 226.42,308.01 C 226.42,306.98 226.85,306.40 227.73,306.40 Z M 246.70,307.28 C 250.50,307.28 253.12,308.74 254.44,311.07 C 254.88,311.95 254.58,312.68 253.71,313.11 L 251.37,314.28 C 250.50,314.72 249.91,314.43 249.33,313.70 C 248.60,312.82 247.72,312.38 246.56,312.38 C 244.37,312.38 243.35,314.28 243.35,316.76 C 243.35,319.39 244.51,320.99 246.70,320.99 C 248.02,320.99 248.89,320.41 249.62,319.54 C 250.21,318.81 250.94,318.66 251.81,319.10 L 254.15,320.56 C 255.02,321.14 255.17,321.87 254.73,322.75 C 253.42,325.08 250.79,326.54 246.85,326.54 C 241.45,326.54 237.95,322.60 237.95,316.91 C 237.95,311.07 241.45,307.28 246.70,307.28 Z" />
+
+    <filter id="dropShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.16" />
+    </filter>
+
+    <filter id="screenInset" x="-5%" y="-5%" width="110%" height="110%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.45" />
+    </filter>
+  </defs>
+
+  <g filter="url(#dropShadow)">
+    <path d="M 200,34
+         C 290,34 372,144 372,276
+         C 372,394 298,468 200,468
+         C 102,468 28,394 28,276
+         C 28,144 110,34 200,34 Z" fill="url(#shellGrad)" stroke="#d4d6db" stroke-width="1.5" />
+    <path d="M 200,42
+         C 284,42 362,148 362,274
+         C 362,386 292,458 200,458
+         C 108,458 38,386 38,274
+         C 38,148 116,42 200,42 Z" fill="none" stroke="url(#shellHighlight)" stroke-width="6" />
+  </g>
+
+  <path d="M 154,43 Q 200,26 246,43 Q 248,54 238,54 Q 200,42 162,54 Q 152,54 154,43 Z" fill="#1f1416" stroke="#c4c6cc" stroke-width="1.2" />
+  <path d="M 164,43 Q 200,32 236,43" fill="none" stroke="#614e52" stroke-width="1.5" stroke-opacity="0.6" />
+
+  <path d="M 200,70
+       C 272,70 332,154 332,254
+       C 332,346 276,404 200,404
+       C 124,404 68,346 68,254
+       C 68,154 128,70 200,70 Z" fill="url(#faceplateGrad)" stroke="#8e9196" stroke-width="2" />
+  <path d="M 200,73
+       C 270,73 329,155 329,254
+       C 329,344 274,401 200,401
+       C 126,401 71,344 71,254
+       C 71,155 130,73 200,73 Z" fill="none" stroke="#e4e6e9" stroke-width="1.5" stroke-opacity="0.7" />
+
+  <rect x="108" y="124" width="184" height="210" rx="15" ry="15" fill="url(#bezelGrad)" stroke="#909398" stroke-width="1.5" />
+  <rect x="110" y="126" width="180" height="206" rx="13.5" ry="13.5" fill="none" stroke="#e0e2e5" stroke-width="1" stroke-opacity="0.8" />
+
+  <g filter="url(#screenInset)">
+    <path d="M 122,130
+         H 278
+         Q 286,130 286,138
+         V 300
+         H 114
+         V 138
+         Q 114,130 122,130 Z" fill="url(#screenOffGrad)" stroke="#2b2e31" stroke-width="1.5" />
+  </g>
+  <path d="M 122,131 H 278 Q 285,131 285,138 V 205 L 115,245 V 138 Q 115,131 122,131 Z" fill="#ffffff" fill-opacity="0.04" />
+
+  <g id="tmgcPlusColorEmboss">
+    <use href="#tmgcPlusColorLogo" transform="translate(0.85, 0.85)" fill="#7d8086" />
+    <use href="#tmgcPlusColorLogo" transform="translate(-0.65, -0.65)" fill="#eff1f4" />
+    <use href="#tmgcPlusColorLogo" fill="url(#embossLogoGrad)" stroke="#9c9fa5" stroke-opacity="0.32" stroke-width="0.3" />
+  </g>
+
+  <g transform="translate(136, 384)">
+    <circle cx="0" cy="0" r="22.5" fill="url(#wellGrad)" />
+    <circle cx="0" cy="0" r="19.5" fill="url(#buttonGrad)" stroke="#d8dade" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-6" rx="7" ry="4" fill="#ffffff" fill-opacity="0.7" transform="rotate(-25 -4 -6)" />
+  </g>
+
+  <g transform="translate(200, 402)">
+    <circle cx="0" cy="0" r="22.5" fill="url(#wellGrad)" />
+    <circle cx="0" cy="0" r="19.5" fill="url(#buttonGrad)" stroke="#d8dade" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-6" rx="7" ry="4" fill="#ffffff" fill-opacity="0.7" transform="rotate(-25 -4 -6)" />
+  </g>
+
+  <g transform="translate(264, 384)">
+    <circle cx="0" cy="0" r="22.5" fill="url(#wellGrad)" />
+    <circle cx="0" cy="0" r="19.5" fill="url(#buttonGrad)" stroke="#d8dade" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-6" rx="7" ry="4" fill="#ffffff" fill-opacity="0.7" transform="rotate(-25 -4 -6)" />
+  </g>
+
+<rect id="reflector" x="114" y="130" width="172" height="170" rx="8" fill="#000000" fill-opacity="0.01"/>
+<circle id="btnA" cx="136" cy="384" r="21" fill="#000000" fill-opacity="0.01"/>
+<circle id="btnB" cx="200" cy="402" r="21" fill="#000000" fill-opacity="0.01"/>
+<circle id="btnC" cx="264" cy="384" r="21" fill="#000000" fill-opacity="0.01"/>
+</svg>

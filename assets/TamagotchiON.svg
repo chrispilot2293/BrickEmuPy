@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" width="400" height="500">
+  <defs>
+    <radialGradient id="onShellGrad" cx="38%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#FFE6F4"/>
+      <stop offset="52%" stop-color="#F6B8DE"/>
+      <stop offset="100%" stop-color="#D484B8"/>
+    </radialGradient>
+    <linearGradient id="onFaceplateGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF4FA"/>
+      <stop offset="50%" stop-color="#E7DCFF"/>
+      <stop offset="100%" stop-color="#D5F4FF"/>
+    </linearGradient>
+    <linearGradient id="onBezelGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E4D6F2"/>
+    </linearGradient>
+    <radialGradient id="onBtnGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E6C2DC"/>
+    </radialGradient>
+  </defs>
+  <path d="M 200,26 C 296,26 376,142 376,278 C 376,400 302,476 200,476 C 98,476 24,400 24,278 C 24,142 104,26 200,26 Z" fill="url(#onShellGrad)" stroke="#C274A7" stroke-width="2.5"/>
+  <path d="M 156,42 Q 200,25 244,42 Q 246,53 236,53 Q 200,42 164,53 Q 154,53 156,42 Z" fill="#2A1C28" stroke="#F8D8EB" stroke-width="1.2"/>
+  <path d="M 200,66 C 276,66 338,154 338,256 C 338,348 280,414 200,414 C 120,414 62,348 62,256 C 62,154 124,66 200,66 Z" fill="url(#onFaceplateGrad)" stroke="#D8BCE8" stroke-width="2"/>
+  <g fill="#FFD56B" opacity="0.85">
+    <circle cx="104" cy="126" r="4.5"/><circle cx="296" cy="126" r="4.5"/>
+    <circle cx="90" cy="212" r="3.5"/><circle cx="310" cy="212" r="3.5"/>
+    <circle cx="106" cy="316" r="4"/><circle cx="294" cy="316" r="4"/>
+  </g>
+  <rect x="108" y="144" width="184" height="184" rx="18" fill="url(#onBezelGrad)" stroke="#C6AED8" stroke-width="2"/>
+  <rect id="reflector" x="120" y="156" width="160" height="160" rx="8" fill="#181C22" stroke="#303844" stroke-width="1.6"/>
+  <g id="btnA"><circle cx="136" cy="382" r="22" fill="#CFA4C6" opacity="0.55"/><circle cx="136" cy="382" r="18" fill="url(#onBtnGrad)" stroke="#B68AAE" stroke-width="1.2"/></g>
+  <g id="btnB"><circle cx="200" cy="398" r="22" fill="#CFA4C6" opacity="0.55"/><circle cx="200" cy="398" r="18" fill="url(#onBtnGrad)" stroke="#B68AAE" stroke-width="1.2"/></g>
+  <g id="btnC"><circle cx="264" cy="382" r="22" fill="#CFA4C6" opacity="0.55"/><circle cx="264" cy="382" r="18" fill="url(#onBtnGrad)" stroke="#B68AAE" stroke-width="1.2"/></g>
+</svg>

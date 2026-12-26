@@ -29,6 +29,8 @@ data class AppPreferencesState(
     val emulationSpeed: Float = 1.0f,
     val romOverrides: Map<String, String> = emptyMap(),
     val soundRomOverrides: Map<String, String> = emptyMap(),
+    val deviceShellOverrides: Map<String, String> = emptyMap(),
+    val deviceVdpPaths: Map<String, String> = emptyMap(),
     val systemFolderUri: String? = null,
     val importedBrickIds: Set<String> = emptySet(),
     val themeMode: String = "system",
@@ -40,8 +42,19 @@ data class AppPreferencesState(
     val keepRunningScreenOff: Boolean = false,
     val attentionCallNotifications: Boolean = false
 ) {
-    fun lcdStyleFor(gameId: String?): LcdStyleConfig =
-        if (gameId != null) deviceLcdStyles[gameId] ?: lcdStyle else lcdStyle
+    companion object {
+        const val E23_BRICK_GAME_ID = "5309350f-016e-420a-b04d-38dca5d5a303"
+    }
+
+    fun lcdStyleFor(gameId: String?): LcdStyleConfig {
+        if (gameId != null) {
+            deviceLcdStyles[gameId]?.let { return it }
+            if (gameId == E23_BRICK_GAME_ID) {
+                return lcdStyle.copy(shadowEnabled = false)
+            }
+        }
+        return lcdStyle
+    }
 
     fun hasCustomLcdStyle(gameId: String?): Boolean =
         gameId != null && gameId in deviceLcdStyles
@@ -79,6 +92,8 @@ class SettingsStore(private val context: Context) {
         val EMULATION_SPEED = floatPreferencesKey("emulation_speed")
         val ROM_OVERRIDES_JSON = stringPreferencesKey("rom_overrides_json")
         val SOUND_ROM_OVERRIDES_JSON = stringPreferencesKey("sound_rom_overrides_json")
+        val DEVICE_SHELL_OVERRIDES_JSON = stringPreferencesKey("device_shell_overrides_json")
+        val DEVICE_VDP_PATHS_JSON = stringPreferencesKey("device_vdp_paths_json")
         val SYSTEM_FOLDER_URI = stringPreferencesKey("system_folder_uri")
         val IMPORTED_BRICK_IDS = stringSetPreferencesKey("imported_brick_ids")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -116,6 +131,14 @@ class SettingsStore(private val context: Context) {
             runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         } ?: emptyMap()
 
+        val deviceShellOverrides = prefs[Keys.DEVICE_SHELL_OVERRIDES_JSON]?.let {
+            runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+        } ?: emptyMap()
+
+        val deviceVdpPaths = prefs[Keys.DEVICE_VDP_PATHS_JSON]?.let {
+            runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+        } ?: emptyMap()
+
         AppPreferencesState(
             lastGameId = prefs[Keys.LAST_GAME_ID] ?: "5309350f-016e-420a-b04d-38dca5d5a303",
             lcdStyle = lcdStyle,
@@ -127,6 +150,8 @@ class SettingsStore(private val context: Context) {
             emulationSpeed = prefs[Keys.EMULATION_SPEED] ?: 1.0f,
             romOverrides = romOverrides,
             soundRomOverrides = soundRomOverrides,
+            deviceShellOverrides = deviceShellOverrides,
+            deviceVdpPaths = deviceVdpPaths,
             systemFolderUri = prefs[Keys.SYSTEM_FOLDER_URI],
             importedBrickIds = prefs[Keys.IMPORTED_BRICK_IDS] ?: emptySet(),
             themeMode = prefs[Keys.THEME_MODE] ?: "system",
@@ -264,5 +289,43 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAttentionCallNotifications(enabled: Boolean) {
         context.dataStore.edit { it[Keys.ATTENTION_CALL_NOTIFICATIONS] = enabled }
+    }
+
+    suspend fun setDeviceShellOverride(gameId: String, shellSpec: String?) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DEVICE_SHELL_OVERRIDES_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            if (shellSpec.isNullOrBlank()) {
+                current.remove(gameId)
+            } else {
+                current[gameId] = shellSpec
+            }
+            prefs[Keys.DEVICE_SHELL_OVERRIDES_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun setDeviceVdpPath(gameId: String, vdpPath: String?) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DEVICE_VDP_PATHS_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            if (vdpPath.isNullOrBlank()) {
+                current.remove(gameId)
+            } else {
+                current[gameId] = vdpPath
+            }
+            prefs[Keys.DEVICE_VDP_PATHS_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun clearRomOverride(gameId: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.ROM_OVERRIDES_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            current.remove(gameId)
+            prefs[Keys.ROM_OVERRIDES_JSON] = json.encodeToString(current)
+        }
     }
 }

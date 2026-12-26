@@ -1,0 +1,247 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 400 500" width="400" height="500">
+  <defs>
+    <radialGradient id="shellGrad" cx="38%" cy="26%" r="74%" fx="34%" fy="22%">
+      <stop offset="0%" stop-color="#ffe8f2" />
+      <stop offset="50%" stop-color="#f9c8de" />
+      <stop offset="85%" stop-color="#e6a4c2" />
+      <stop offset="100%" stop-color="#cc85a5" />
+    </radialGradient>
+
+    <linearGradient id="shellHighlight" x1="18%" y1="5%" x2="78%" y2="88%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.75" />
+      <stop offset="35%" stop-color="#ffffff" stop-opacity="0.15" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="silverRingGrad" x1="15%" y1="5%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#ff69b4" />
+      <stop offset="30%" stop-color="#db2777" />
+      <stop offset="55%" stop-color="#a81356" />
+      <stop offset="80%" stop-color="#eb4693" />
+      <stop offset="100%" stop-color="#8c0d46" />
+    </linearGradient>
+
+    <radialGradient id="faceplateGrad" cx="46%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#f2f4f8" />
+      <stop offset="48%" stop-color="#d2d7e0" />
+      <stop offset="85%" stop-color="#aeb5c2" />
+      <stop offset="100%" stop-color="#8a92a1" />
+    </radialGradient>
+
+    <linearGradient id="topDomeGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.52" />
+      <stop offset="100%" stop-color="#d2d7e0" stop-opacity="0.06" />
+    </linearGradient>
+
+    <linearGradient id="starGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.85" />
+      <stop offset="50%" stop-color="#a3abb8" stop-opacity="0.5" />
+      <stop offset="100%" stop-color="#616978" stop-opacity="0.75" />
+    </linearGradient>
+
+    <linearGradient id="bezelGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffe8f2" />
+      <stop offset="50%" stop-color="#f2bcd6" />
+      <stop offset="100%" stop-color="#cc87a9" />
+    </linearGradient>
+
+    <linearGradient id="screenOffGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4e5256" />
+      <stop offset="50%" stop-color="#414549" />
+      <stop offset="100%" stop-color="#35383c" />
+    </linearGradient>
+
+    <radialGradient id="wellGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="60%" stop-color="#7d8594" />
+      <stop offset="100%" stop-color="#4f5663" />
+    </radialGradient>
+
+    <radialGradient id="buttonGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="65%" stop-color="#ebeff5" />
+      <stop offset="100%" stop-color="#c7ced9" />
+    </radialGradient>
+    <linearGradient id="spacyHeartGrad" x1="25%" y1="15%" x2="80%" y2="90%">
+      <stop offset="0%" stop-color="#f2296e" />
+      <stop offset="55%" stop-color="#cf1052" />
+      <stop offset="100%" stop-color="#960638" />
+    </linearGradient>
+    <linearGradient id="spacyRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f0e4bf" />
+      <stop offset="50%" stop-color="#d4c28f" />
+      <stop offset="100%" stop-color="#a89460" />
+    </linearGradient>
+    <linearGradient id="spacyStarGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#fff45e" />
+      <stop offset="55%" stop-color="#ffd919" />
+      <stop offset="100%" stop-color="#e3ad00" />
+    </linearGradient>
+
+    <path id="rimTextPath" d="M 96,384 A 136,136 0 0 0 198,430" />
+
+    <clipPath id="faceplateClip">
+      <path d="M 200,72
+           C 272,72 332,158 332,264
+           C 332,360 276,422 200,422
+           C 124,422 68,360 68,264
+           C 68,158 128,72 200,72 Z" />
+    </clipPath>
+
+    <g id="crystalStar">
+      <path d="M 0,-18 Q 3,-3 18,0 Q 3,3 0,18 Q -3,3 -18,0 Q -3,-3 0,-18 Z" fill="url(#starGrad)" stroke="#666e7d" stroke-width="0.9" stroke-opacity="0.65" />
+      <path d="M 0,-18 L 0,18 M -18,0 L 18,0" stroke="#ffffff" stroke-width="0.8" stroke-opacity="0.6" />
+    </g>
+
+    <filter id="dropShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.18" />
+    </filter>
+
+    <filter id="screenInset" x="-5%" y="-5%" width="110%" height="110%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.5" />
+    </filter>
+  </defs>
+
+  <g filter="url(#dropShadow)">
+    <path d="M 200,34
+         C 292,34 374,144 374,274
+         C 374,394 298,468 200,468
+         C 102,468 26,394 26,274
+         C 26,144 108,34 200,34 Z" fill="url(#shellGrad)" stroke="#d690b0" stroke-width="1.5" />
+    <path d="M 200,42
+         C 286,42 364,148 364,272
+         C 364,386 292,458 200,458
+         C 108,458 36,386 36,272
+         C 36,148 114,42 200,42 Z" fill="none" stroke="url(#shellHighlight)" stroke-width="6" />
+  </g>
+
+  <path d="M 154,43 Q 200,26 246,43 Q 248,54 238,54 Q 200,42 162,54 Q 152,54 154,43 Z" fill="#1f1416" stroke="#c4809f" stroke-width="1.2" />
+  <path d="M 164,43 Q 200,32 236,43" fill="none" stroke="#614e52" stroke-width="1.5" stroke-opacity="0.6" />
+
+  <path d="M 200,61
+       C 278,61 345,152 345,264
+       C 345,368 282,434 200,434
+       C 118,434 55,368 55,264
+       C 55,152 122,61 200,61 Z" fill="url(#silverRingGrad)" stroke="#7a0a3d" stroke-width="1.4" />
+
+  <g fill="#ff99cc" stroke="#8c0f48" stroke-width="0.8" opacity="0.85">
+    <ellipse cx="298" cy="118" rx="4.5" ry="9" transform="rotate(-36 298 118)" />
+    <ellipse cx="314" cy="144" rx="4.2" ry="8.5" transform="rotate(-28 314 144)" />
+    <ellipse cx="326" cy="172" rx="3.8" ry="7.5" transform="rotate(-20 326 172)" />
+    <ellipse cx="334" cy="200" rx="3.2" ry="6" transform="rotate(-12 334 200)" />
+
+    <ellipse cx="64" cy="306" rx="3.6" ry="7.5" transform="rotate(-14 64 306)" />
+    <ellipse cx="72" cy="334" rx="4.2" ry="8.5" transform="rotate(-22 72 334)" />
+    <ellipse cx="86" cy="362" rx="4.5" ry="9" transform="rotate(-32 86 362)" />
+  </g>
+
+  <text font-family="Arial, sans-serif" font-size="9.5" font-weight="bold" fill="#ffd1e8" letter-spacing="0.4" opacity="0.78">
+    <textPath href="#rimTextPath" xlink:href="#rimTextPath" startOffset="6%">Tamagotchi iD L</textPath>
+  </text>
+
+  <g clip-path="url(#faceplateClip)">
+    <rect x="60" y="65" width="280" height="365" fill="url(#faceplateGrad)" />
+
+    <path d="M 148,144 L 148,96 Q 200,76 252,96 L 252,144 Z" fill="url(#topDomeGrad)" />
+
+    <use href="#crystalStar" transform="translate(132, 128) scale(1.25)" />
+    <use href="#crystalStar" transform="translate(152, 98) scale(0.65)" />
+    <use href="#crystalStar" transform="translate(108, 152) scale(0.8)" />
+    <use href="#crystalStar" transform="translate(154, 146) scale(0.5)" />
+    <use href="#crystalStar" transform="translate(94, 186) scale(0.65)" />
+    <use href="#crystalStar" transform="translate(84, 218) scale(0.5)" />
+    <use href="#crystalStar" transform="translate(114, 114) scale(0.45)" />
+
+    <use href="#crystalStar" transform="translate(306, 304) scale(1.15)" />
+    <use href="#crystalStar" transform="translate(318, 266) scale(0.75)" />
+    <use href="#crystalStar" transform="translate(292, 344) scale(0.85)" />
+    <use href="#crystalStar" transform="translate(322, 232) scale(0.55)" />
+    <use href="#crystalStar" transform="translate(312, 336) scale(0.45)" />
+    <use href="#crystalStar" transform="translate(274, 366) scale(0.5)" />
+    <use href="#crystalStar" transform="translate(298, 280) scale(0.42)" />
+    <g id="emblemPrincessSpacy" transform="translate(200, 114)">
+      <!-- Back arc of golden planetary ring (passing behind upper-right of heart) -->
+      <path d="M -25,11 C -22,-8 22,-22 39,-14 C 46,-10 42,-2 33,4"
+            fill="none" stroke="#8f7d4f" stroke-width="6.6" stroke-linecap="round" />
+      <path d="M -25,11 C -22,-8 22,-22 39,-14 C 46,-10 42,-2 33,4"
+            fill="none" stroke="url(#spacyRingGrad)" stroke-width="4.8" stroke-linecap="round" />
+
+      <!-- Glossy Crimson-Magenta Heart tilted slightly counterclockwise -->
+      <g transform="translate(-4, 0) rotate(-10)">
+        <path d="M 0,-12
+                 C -7,-25 -25,-24 -26,-9
+                 C -27,6 -9,18 2,26
+                 C 13,18 27,4 26,-11
+                 C 25,-25 7,-25 0,-12 Z"
+              fill="url(#spacyHeartGrad)" stroke="#8a0734" stroke-width="1.1" stroke-linejoin="round" />
+        <!-- Soft top-right highlight on heart -->
+        <ellipse cx="10" cy="-12" rx="6.5" ry="3.2" fill="#ff8ab5" fill-opacity="0.32" transform="rotate(24 10 -12)" />
+        <!-- Crisp white/gold 4-point starburst glint in left lobe of heart -->
+        <path d="M -11,-13 L -9.6,-5.8 L -2.5,-4.5 L -9.6,-3.2 L -11,4 L -12.4,-3.2 L -19.5,-4.5 L -12.4,-5.8 Z"
+              fill="#fff7d6" />
+        <path d="M -11,-10 L -10,-5.3 L -5,-4.5 L -10,-3.7 L -11,1 L -12,-3.7 L -17,-4.5 L -12,-5.3 Z"
+              fill="#ffffff" />
+      </g>
+
+      <!-- Front arc of golden planetary ring (wrapping across lower-left of heart to right) -->
+      <path d="M -25,11 C -30,19 -14,22 10,13 C 23,8 34,3 39,-3"
+            fill="none" stroke="#8f7d4f" stroke-width="6.6" stroke-linecap="round" />
+      <path d="M -25,11 C -30,19 -14,22 10,13 C 23,8 34,3 39,-3"
+            fill="none" stroke="url(#spacyRingGrad)" stroke-width="4.8" stroke-linecap="round" />
+
+      <!-- Hollow 5-point Golden-Yellow Star perched at lower-right overlapping heart & ring -->
+      <g transform="translate(23, 8) rotate(12)">
+        <path fill-rule="evenodd"
+              d="M 0,-17 L 4.6,-5.6 L 16.8,-4.8 L 7.4,3.1 L 10.4,15 L 0,8.5 L -10.4,15 L -7.4,3.1 L -16.8,-4.8 L -4.6,-5.6 Z
+                 M 0,-7.5 L -2.1,-2.5 L -7.6,-2.1 L -3.3,1.4 L -4.7,6.8 L 0,3.8 L 4.7,6.8 L 3.3,1.4 L 7.6,-2.1 L 2.1,-2.5 Z"
+              fill="url(#spacyStarGrad)" stroke="#c79500" stroke-width="1.1" stroke-linejoin="round" />
+      </g>
+
+      <!-- Tiny magenta-pink 4-point sparkles to bottom-right -->
+      <path d="M 41,22 Q 42.5,25 45.5,26 Q 42.5,27 41,30 Q 39.5,27 36.5,26 Q 39.5,25 41,22 Z" fill="#e63780" />
+      <path d="M 52,16 Q 53.2,18.4 55.6,19.2 Q 53.2,20 52,22.4 Q 50.8,20 48.4,19.2 Q 50.8,18.4 52,16 Z" fill="#e63780" opacity="0.88" />
+      <circle cx="33" cy="27" r="1.4" fill="#eb5c98" opacity="0.8" />
+    </g>
+  </g>
+
+  <path d="M 200,72
+       C 272,72 332,158 332,264
+       C 332,360 276,422 200,422
+       C 124,422 68,360 68,264
+       C 68,158 128,72 200,72 Z" fill="none" stroke="#7a8291" stroke-width="1.8" />
+  <path d="M 200,74.5
+       C 270,74.5 329.5,159 329.5,264
+       C 329.5,358 274,419.5 200,419.5
+       C 126,419.5 70.5,358 70.5,264
+       C 70.5,159 130,74.5 200,74.5 Z" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-opacity="0.55" />
+
+  <rect x="110" y="152" width="180" height="176" rx="15" ry="15" fill="url(#bezelGrad)" stroke="#ad688a" stroke-width="1.6" />
+  <rect x="112.5" y="154.5" width="175" height="171" rx="13" ry="13" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-opacity="0.7" />
+
+  <g filter="url(#screenInset)">
+    <rect x="120" y="162" width="160" height="156" rx="8" ry="8" fill="url(#screenOffGrad)" stroke="#25282b" stroke-width="1.5" />
+  </g>
+  <path d="M 128,163 H 272 Q 279,163 279,170 V 224 L 121,262 V 170 Q 121,163 128,163 Z" fill="#ffffff" fill-opacity="0.045" />
+
+  <g transform="translate(136, 378)">
+    <circle cx="0" cy="0" r="20.5" fill="url(#wellGrad)" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1" />
+    <circle cx="0" cy="0" r="17" fill="url(#buttonGrad)" stroke="#aeb7c4" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-5" rx="6" ry="3.2" fill="#ffffff" fill-opacity="0.75" transform="rotate(-25 -4 -5)" />
+  </g>
+
+  <g transform="translate(200, 394)">
+    <circle cx="0" cy="0" r="20.5" fill="url(#wellGrad)" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1" />
+    <circle cx="0" cy="0" r="17" fill="url(#buttonGrad)" stroke="#aeb7c4" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-5" rx="6" ry="3.2" fill="#ffffff" fill-opacity="0.75" transform="rotate(-25 -4 -5)" />
+  </g>
+
+  <g transform="translate(264, 378)">
+    <circle cx="0" cy="0" r="20.5" fill="url(#wellGrad)" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1" />
+    <circle cx="0" cy="0" r="17" fill="url(#buttonGrad)" stroke="#aeb7c4" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-5" rx="6" ry="3.2" fill="#ffffff" fill-opacity="0.75" transform="rotate(-25 -4 -5)" />
+  </g>
+
+<rect id="reflector" x="120" y="162" width="160" height="156" rx="8" fill="#000000" fill-opacity="0.01"/>
+<circle id="btnA" cx="136" cy="378" r="21" fill="#000000" fill-opacity="0.01"/>
+<circle id="btnB" cx="200" cy="394" r="21" fill="#000000" fill-opacity="0.01"/>
+<circle id="btnC" cx="264" cy="378" r="21" fill="#000000" fill-opacity="0.01"/>
+</svg>

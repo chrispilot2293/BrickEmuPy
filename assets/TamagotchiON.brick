@@ -1,0 +1,27 @@
+{
+    "id": "c0200001-926a-4b01-a001-000000000001",
+    "core": "GPBT03",
+    "clock": 96000000,
+    "face_path": "./assets/TamagotchiON.svg",
+    "credits": "Tamagotchi ON / Meets ARM926 Kotlin core ported from oreo-fox/nijiiro-egg (MIT)",
+    "mask_options": {
+        "rom_path": "./assets/TamagotchiON.bin",
+        "tamaemu_device": "on_meets"
+    },
+    "buttons": {
+        "btnA": {
+            "hot_keys": [65]
+        },
+        "btnB": {
+            "hot_keys": [83]
+        },
+        "btnC": {
+            "hot_keys": [68]
+        }
+    },
+    "display": {
+        "motion_blur": 0.0,
+        "ghost_segments": 0.0,
+        "shadow": 0
+    }
+}

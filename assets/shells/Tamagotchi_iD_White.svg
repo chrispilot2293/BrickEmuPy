@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" width="400" height="500">
+  <defs>
+    <radialGradient id="shellGrad" cx="38%" cy="28%" r="72%" fx="34%" fy="24%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="50%" stop-color="#eceef0" />
+      <stop offset="85%" stop-color="#d4d8dd" />
+      <stop offset="100%" stop-color="#b8bec6" />
+    </radialGradient>
+
+    <linearGradient id="shellHighlight" x1="20%" y1="5%" x2="75%" y2="85%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.85" />
+      <stop offset="35%" stop-color="#ffffff" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    <radialGradient id="gemBaseGrad" cx="50%" cy="45%" r="58%">
+      <stop offset="0%" stop-color="#f7f9fc" />
+      <stop offset="55%" stop-color="#d5dbe3" />
+      <stop offset="88%" stop-color="#b1b8c2" />
+      <stop offset="100%" stop-color="#8d95a1" />
+    </radialGradient>
+
+    <linearGradient id="centerFacetGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.82" />
+      <stop offset="100%" stop-color="#dfe5ed" stop-opacity="0.50" />
+    </linearGradient>
+
+    <linearGradient id="facetLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.75" />
+      <stop offset="100%" stop-color="#dce2ea" stop-opacity="0.30" />
+    </linearGradient>
+
+    <linearGradient id="facetMid" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#eef2f7" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#9aa3b0" stop-opacity="0.28" />
+    </linearGradient>
+
+    <linearGradient id="facetDark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7d8694" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#555e6b" stop-opacity="0.58" />
+    </linearGradient>
+
+    <linearGradient id="bezelGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="50%" stop-color="#dce1e8" />
+      <stop offset="100%" stop-color="#aeb6c2" />
+    </linearGradient>
+
+    <linearGradient id="screenOffGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4e5256" />
+      <stop offset="50%" stop-color="#414549" />
+      <stop offset="100%" stop-color="#35383c" />
+    </linearGradient>
+
+    <radialGradient id="wellGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="60%" stop-color="#7d8691" />
+      <stop offset="100%" stop-color="#4e5661" />
+    </radialGradient>
+
+    <radialGradient id="buttonGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="65%" stop-color="#e9ecf0" />
+      <stop offset="100%" stop-color="#c2c7ce" />
+    </radialGradient>
+
+    <clipPath id="gemClip">
+      <path d="M 200,58
+           C 278,58 344,148 344,262
+           C 344,366 282,434 200,434
+           C 118,434 56,366 56,262
+           C 56,148 122,58 200,58 Z" />
+    </clipPath>
+
+    <filter id="dropShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.18" />
+    </filter>
+
+    <filter id="screenInset" x="-5%" y="-5%" width="110%" height="110%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.5" />
+    </filter>
+  </defs>
+
+  <g filter="url(#dropShadow)">
+    <path d="M 200,34
+         C 292,34 374,144 374,274
+         C 374,394 298,468 200,468
+         C 102,468 26,394 26,274
+         C 26,144 108,34 200,34 Z" fill="url(#shellGrad)" stroke="#bfc5cd" stroke-width="1.5" />
+    <path d="M 200,42
+         C 286,42 364,148 364,272
+         C 364,386 292,458 200,458
+         C 108,458 36,386 36,272
+         C 36,148 114,42 200,42 Z" fill="none" stroke="url(#shellHighlight)" stroke-width="6" />
+  </g>
+
+  <path d="M 154,43 Q 200,26 246,43 Q 248,54 238,54 Q 200,42 162,54 Q 152,54 154,43 Z" fill="#1f1416" stroke="#bfc5cd" stroke-width="1.2" />
+  <path d="M 164,43 Q 200,32 236,43" fill="none" stroke="#614e52" stroke-width="1.5" stroke-opacity="0.6" />
+
+  <g clip-path="url(#gemClip)">
+    <rect x="50" y="50" width="300" height="390" fill="url(#gemBaseGrad)" />
+
+    <polygon points="56,56 344,56 344,154 270,102 234,78 200,96 166,78 130,102 56,154" fill="url(#facetDark)" />
+
+    <polygon points="200,96 234,78 270,102 200,148 130,102 166,78" fill="url(#centerFacetGrad)" />
+
+    <polygon points="130,102 200,148 110,148 64,154" fill="url(#facetLight)" />
+    <polygon points="270,102 336,154 290,148 200,148" fill="url(#facetMid)" />
+
+    <polygon points="56,154 110,148 110,248 64,262" fill="url(#facetDark)" />
+    <polygon points="64,262 110,248 110,322 92,356 56,340" fill="url(#facetMid)" />
+
+    <polygon points="344,154 290,148 290,248 336,262" fill="url(#facetMid)" />
+    <polygon points="336,262 290,248 290,322 308,356 344,340" fill="url(#facetDark)" />
+
+    <polygon points="110,322 200,326 200,370 92,356" fill="url(#facetLight)" />
+    <polygon points="290,322 200,326 200,370 308,356" fill="url(#facetMid)" />
+    <polygon points="92,356 200,370 200,434 100,434" fill="url(#facetDark)" />
+    <polygon points="308,356 200,370 200,434 300,434" fill="url(#facetDark)" />
+
+    <g stroke="#ffffff" stroke-opacity="0.75" stroke-width="1.3" stroke-linejoin="round" fill="none">
+      <polyline points="166,60 130,102 62,156" />
+      <polyline points="234,60 270,102 338,156" />
+      <line x1="176" y1="60" x2="200" y2="96" />
+      <line x1="224" y1="60" x2="200" y2="96" />
+      <polygon points="200,96 234,78 270,102 200,148 130,102 166,78" />
+      <line x1="64" y1="262" x2="110" y2="248" stroke-opacity="0.3" />
+      <line x1="336" y1="262" x2="290" y2="248" stroke-opacity="0.3" />
+      <line x1="92" y1="356" x2="114" y2="322" stroke-opacity="0.3" />
+      <line x1="308" y1="356" x2="286" y2="322" stroke-opacity="0.3" />
+    </g>
+  </g>
+
+  <path d="M 200,58
+       C 278,58 344,148 344,262
+       C 344,366 282,434 200,434
+       C 118,434 56,366 56,262
+       C 56,148 122,58 200,58 Z" fill="none" stroke="#8c94a0" stroke-width="2.2" />
+  <path d="M 200,61
+       C 276,61 341,150 341,262
+       C 341,364 280,431 200,431
+       C 120,431 59,364 59,262
+       C 59,150 124,61 200,61 Z" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-opacity="0.55" />
+
+  <rect x="108" y="148" width="184" height="178" rx="16" ry="16" fill="url(#bezelGrad)" stroke="#8f98a6" stroke-width="1.8" />
+  <rect x="110.5" y="150.5" width="179" height="173" rx="14" ry="14" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-opacity="0.7" />
+
+  <g filter="url(#screenInset)">
+    <rect x="118" y="158" width="164" height="158" rx="8" ry="8" fill="url(#screenOffGrad)" stroke="#25282b" stroke-width="1.5" />
+  </g>
+  <path d="M 126,159 H 274 Q 281,159 281,166 V 222 L 119,260 V 166 Q 119,159 126,159 Z" fill="#ffffff" fill-opacity="0.045" />
+
+  <g transform="translate(132, 378)">
+    <circle cx="0" cy="0" r="21" fill="url(#wellGrad)" stroke="#ffffff" stroke-opacity="0.4" stroke-width="1" />
+    <circle cx="0" cy="0" r="17.5" fill="url(#buttonGrad)" stroke="#b8c0c8" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-5" rx="6.5" ry="3.5" fill="#ffffff" fill-opacity="0.75" transform="rotate(-25 -4 -5)" />
+  </g>
+
+  <g transform="translate(200, 396)">
+    <circle cx="0" cy="0" r="21" fill="url(#wellGrad)" stroke="#ffffff" stroke-opacity="0.4" stroke-width="1" />
+    <circle cx="0" cy="0" r="17.5" fill="url(#buttonGrad)" stroke="#b8c0c8" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-5" rx="6.5" ry="3.5" fill="#ffffff" fill-opacity="0.75" transform="rotate(-25 -4 -5)" />
+  </g>
+
+  <g transform="translate(268, 378)">
+    <circle cx="0" cy="0" r="21" fill="url(#wellGrad)" stroke="#ffffff" stroke-opacity="0.4" stroke-width="1" />
+    <circle cx="0" cy="0" r="17.5" fill="url(#buttonGrad)" stroke="#b8c0c8" stroke-width="0.8" />
+    <ellipse cx="-4" cy="-5" rx="6.5" ry="3.5" fill="#ffffff" fill-opacity="0.75" transform="rotate(-25 -4 -5)" />
+  </g>
+
+<rect id="reflector" x="118" y="158" width="164" height="158" rx="8" fill="#000000" fill-opacity="0.01"/>
+<circle id="btnA" cx="132" cy="378" r="21" fill="#000000" fill-opacity="0.01"/>
+<circle id="btnB" cx="200" cy="396" r="21" fill="#000000" fill-opacity="0.01"/>
+<circle id="btnC" cx="268" cy="378" r="21" fill="#000000" fill-opacity="0.01"/>
+</svg>

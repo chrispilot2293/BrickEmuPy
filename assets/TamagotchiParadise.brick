@@ -1,0 +1,36 @@
+{
+    "id": "c0300001-c3a0-4c01-b001-000000000001",
+    "core": "SONIX_CM3",
+    "clock": 48000000,
+    "face_path": "./assets/TamagotchiParadise.svg",
+    "credits": "Tamagotchi Paradise Sonix Cortex-M3 Kotlin core ported from infinition/capybara",
+    "mask_options": {
+        "rom_path": "./assets/TamagotchiParadise.bin",
+        "tamaemu_device": "paradise"
+    },
+    "buttons": {
+        "btnA": {
+            "hot_keys": [65]
+        },
+        "btnB": {
+            "hot_keys": [83]
+        },
+        "btnC": {
+            "hot_keys": [68]
+        },
+        "btnDialUp": {
+            "hot_keys": [81]
+        },
+        "btnDialDown": {
+            "hot_keys": [69]
+        },
+        "btnDialPress": {
+            "hot_keys": [87]
+        }
+    },
+    "display": {
+        "motion_blur": 0.0,
+        "ghost_segments": 0.0,
+        "shadow": 0
+    }
+}

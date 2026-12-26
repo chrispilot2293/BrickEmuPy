@@ -2,62 +2,30 @@ package com.brickemupy.android.emulation
 
 import android.graphics.Bitmap
 import android.os.SystemClock
+import com.brickemupy.android.cores.KotlinColorCore
+import com.brickemupy.android.cores.capybara.CapybaraColorCore
+import com.brickemupy.android.cores.nijiiro.NijiiroColorCore
+import com.brickemupy.android.cores.s1c33.S1C33ColorCore
 import java.io.ByteArrayOutputStream
 import java.util.Calendar
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
-
-/**
- * Low-level JNI bindings to libtamaemu.so (maragotchi/tamaemu, GPL-3.0) for S1C33 Color Tamagotchis:
- * Plus Color, Hexagontchi, iD, iD Melody, iD L, P's, 4U, and 4U+.
- */
-object TamaColorNative {
-    @Volatile
-    var isAvailable: Boolean = false
-        private set
-
-    init {
-        isAvailable = runCatching {
-            System.loadLibrary("tamaemu")
-            true
-        }.getOrDefault(false)
-    }
-
-    @JvmStatic external fun nativeCreate(deviceKey: String, romPath: String, savPath: String): Long
-    @JvmStatic external fun nativeStepFrame(
-        handle: Long,
-        btnMask: Int,
-        rtcMult: Int,
-        stayAwake: Boolean,
-        wallRelSec: Double,
-        outPixels: IntArray,
-        outAudio: ByteArray
-    ): Int
-    @JvmStatic external fun nativeSyncClock(
-        handle: Long,
-        year: Int, month: Int, day: Int, dow: Int,
-        hour24: Int, minute: Int, second: Int
-    )
-    @JvmStatic external fun nativeReset(handle: Long)
-    @JvmStatic external fun nativeNfcTouch(handle: Long, on: Boolean)
-    @JvmStatic external fun nativeExportState(handle: Long): ByteArray?
-    @JvmStatic external fun nativeImportState(handle: Long, stateBytes: ByteArray): Boolean
-    @JvmStatic external fun nativeFlushSave(handle: Long, savPath: String?): Boolean
-    @JvmStatic external fun nativeDestroy(handle: Long)
-}
+import java.util.concurrent.atomic.AtomicReference
 
 interface TamaColorCallbacks {
     fun onFrame(pixelsArgb: IntArray, width: Int, height: Int)
     fun onAudioBatch(packedEvents: ByteArray)
+    fun onPcmAudio(samples: ShortArray, sampleRate: Int) {}
     fun onAudioReset()
     fun onClockSyncResult(success: Boolean, message: String)
     fun onError(message: String)
 }
 
 /**
- * 60 FPS native-C runner for Color Series Tamagotchis (S1C33), sharing BrickEmuPy's AudioEngine,
- * clock sync, state snapshots, and live Wear OS / Widget streaming architecture.
+ * 100% Pure-Kotlin (ART) 60 FPS runner for ALL Color Series Tamagotchis:
+ *  - S1C33 (Plus Color, Hexagontchi, iD, iD Melody, iD L, P's + VDP, 4U, 4U+ + IR/NFC Link)
+ *  - GPBT03 ARM926 (Tamagotchi ON / Meets)
+ *  - Sonix Cortex-M3 (Tamagotchi Paradise + Rotary Zoom Dial + UART Link + PCM Audio)
  */
 class TamaColorSession {
     companion object {
@@ -66,18 +34,36 @@ class TamaColorSession {
         private const val FRAME_NS = 16_666_667L
         private const val FLASH_FLUSH_INTERVAL_MS = 10_000L
 
-        fun encodeFrameJpeg(pixelsArgb: IntArray, quality: Int = 72): ByteArray {
-            val bmp = Bitmap.createBitmap(PANEL_W, PANEL_H, Bitmap.Config.ARGB_8888)
-            bmp.setPixels(pixelsArgb, 0, PANEL_W, 0, 0, PANEL_W, PANEL_H)
+        fun encodeFrameJpeg(
+            pixelsArgb: IntArray,
+            quality: Int = 72,
+            width: Int = PANEL_W,
+            height: Int = PANEL_H
+        ): ByteArray {
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.setPixels(pixelsArgb, 0, w, 0, 0, w, h)
             val baos = ByteArrayOutputStream(4096)
             bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
             bmp.recycle()
             return baos.toByteArray()
         }
+
+        fun createCore(deviceKey: String, romPath: String, savPath: String): KotlinColorCore? {
+            return when (deviceKey.lowercase()) {
+                "on_meets", "on", "meets", "gpbt03" ->
+                    NijiiroColorCore.create(romPath = romPath, savPath = savPath)
+                "paradise", "sonix", "sonix_cm3", "capybara" ->
+                    CapybaraColorCore.create(romPath = romPath, savPath = savPath)
+                else ->
+                    S1C33ColorCore.create(deviceKey = deviceKey, romPath = romPath, savPath = savPath)
+            }
+        }
     }
 
-    private val handleLock = Any()
-    private val nativeHandle = AtomicLong(0L)
+    private val coreLock = Any()
+    private val activeCore = AtomicReference<KotlinColorCore?>(null)
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
     private val buttonMask = AtomicInteger(0)
@@ -91,7 +77,27 @@ class TamaColorSession {
     @Volatile
     private var callbacks: TamaColorCallbacks? = null
 
-    fun isRunning(): Boolean = running.get() && nativeHandle.get() != 0L
+    fun isRunning(): Boolean = running.get() && activeCore.get() != null
+
+    fun getActiveCore(): KotlinColorCore? = activeCore.get()
+
+    fun setLinkPeer(peer: TamaColorSession?) {
+        val myCore = activeCore.get() ?: return
+        val peerCore = peer?.activeCore?.get()
+        myCore.setLinkPeer(peerCore)
+        if (peerCore != null) {
+            peerCore.setLinkPeer(myCore)
+        }
+    }
+
+    fun attachVdp(vdpBytes: ByteArray?): Boolean = synchronized(coreLock) {
+        val core = activeCore.get() ?: return false
+        core.attachVdp(vdpBytes)
+    }
+
+    fun hasVdpAttached(): Boolean = synchronized(coreLock) {
+        activeCore.get()?.hasVdpAttached() ?: false
+    }
 
     fun start(
         deviceKey: String,
@@ -99,16 +105,19 @@ class TamaColorSession {
         savPath: String,
         initialStateBytes: ByteArray?,
         autoSync: Boolean,
-        cb: TamaColorCallbacks
+        cb: TamaColorCallbacks,
+        initialVdpBytes: ByteArray? = null
     ): Boolean {
         stop()
-        if (!TamaColorNative.isAvailable) {
-            cb.onError("Native Color Tamagotchi core (libtamaemu.so) unavailable on this ABI")
-            return false
-        }
-        val h = TamaColorNative.nativeCreate(deviceKey, romPath, savPath)
-        if (h == 0L) {
-            cb.onError("Could not initialize Color Tamagotchi ($deviceKey). Verify the 4 MB or 8 MB firmware dump.")
+
+        val core = runCatching { createCore(deviceKey, romPath, savPath) }.getOrNull()
+        if (core == null) {
+            val hint = when (deviceKey.lowercase()) {
+                "on_meets", "on", "meets", "gpbt03" -> "Verify the 8 MB Tamagotchi ON / Meets ROM dump."
+                "paradise", "sonix", "sonix_cm3", "capybara" -> "Verify the Sonix Tamagotchi Paradise flash dump."
+                else -> "Verify the 4 MB or 8 MB S1C33 firmware dump."
+            }
+            cb.onError("Could not initialize Color Tamagotchi ($deviceKey). $hint")
             return false
         }
 
@@ -117,18 +126,22 @@ class TamaColorSession {
         this.autoSyncClock.set(autoSync)
         this.buttonMask.set(0)
         this.paused.set(false)
-        this.nativeHandle.set(h)
+        this.activeCore.set(core)
 
         if (initialStateBytes != null && initialStateBytes.isNotEmpty()) {
-            TamaColorNative.nativeImportState(h, initialStateBytes)
+            runCatching { core.importStateBytes(initialStateBytes) }
+        }
+        if (initialVdpBytes != null && initialVdpBytes.isNotEmpty()) {
+            runCatching { core.attachVdp(initialVdpBytes) }
         }
         if (autoSync) {
-            applyAndroidRtcInternal(h)
+            applyAndroidRtcInternal(core)
         }
 
         running.set(true)
-        val t = Thread({ runLoop() }, "BrickEmuPy-TamaColor").apply {
+        val t = Thread({ runLoop() }, "Emugotchi-Color-${core.coreTag}").apply {
             isDaemon = true
+            priority = Thread.NORM_PRIORITY + 1
             start()
         }
         thread = t
@@ -143,11 +156,12 @@ class TamaColorSession {
         if (t != null && t !== Thread.currentThread() && t.isAlive) {
             runCatching { t.join(1500L) }
         }
-        synchronized(handleLock) {
-            val h = nativeHandle.getAndSet(0L)
-            if (h != 0L) {
-                TamaColorNative.nativeFlushSave(h, savPath)
-                TamaColorNative.nativeDestroy(h)
+        synchronized(coreLock) {
+            val core = activeCore.getAndSet(null)
+            if (core != null) {
+                runCatching { core.setLinkPeer(null) }
+                runCatching { core.flushSave(savPath) }
+                runCatching { core.destroy() }
             }
         }
         callbacks?.onAudioReset()
@@ -157,9 +171,8 @@ class TamaColorSession {
     fun pause() {
         paused.set(true)
         callbacks?.onAudioReset()
-        synchronized(handleLock) {
-            val h = nativeHandle.get()
-            if (h != 0L) TamaColorNative.nativeFlushSave(h, savPath)
+        synchronized(coreLock) {
+            activeCore.get()?.let { runCatching { it.flushSave(savPath) } }
         }
     }
 
@@ -171,11 +184,11 @@ class TamaColorSession {
     }
 
     fun reset() {
-        synchronized(handleLock) {
-            val h = nativeHandle.get()
-            if (h != 0L) {
-                TamaColorNative.nativeReset(h)
-                if (autoSyncClock.get()) applyAndroidRtcInternal(h)
+        synchronized(coreLock) {
+            val core = activeCore.get()
+            if (core != null) {
+                core.reset()
+                if (autoSyncClock.get()) applyAndroidRtcInternal(core)
             }
         }
         callbacks?.onAudioReset()
@@ -200,10 +213,9 @@ class TamaColorSession {
     }
 
     fun syncClockNow(notify: Boolean = true) {
-        val msg = synchronized(handleLock) {
-            val h = nativeHandle.get()
-            if (h == 0L) return@synchronized null
-            applyAndroidRtcInternal(h)
+        val msg = synchronized(coreLock) {
+            val core = activeCore.get() ?: return@synchronized null
+            applyAndroidRtcInternal(core)
         }
         if (notify && msg != null) {
             callbacks?.onClockSyncResult(true, msg)
@@ -214,9 +226,24 @@ class TamaColorSession {
         val lower = buttonId.lowercase()
         when {
             lower.contains("nfc") || lower.contains("touch") -> {
-                synchronized(handleLock) {
-                    val h = nativeHandle.get()
-                    if (h != 0L) TamaColorNative.nativeNfcTouch(h, true)
+                synchronized(coreLock) {
+                    activeCore.get()?.setNfcTouch(true)
+                }
+            }
+            lower == "btndialup" || lower == "dialup" -> {
+                synchronized(coreLock) {
+                    activeCore.get()?.setDialEvent(+1, false)
+                }
+            }
+            lower == "btndialdown" || lower == "dialdown" -> {
+                synchronized(coreLock) {
+                    activeCore.get()?.setDialEvent(-1, false)
+                }
+            }
+            lower == "btndialpress" || lower == "dialpress" -> {
+                buttonMask.getAndUpdate { it or 8 }
+                synchronized(coreLock) {
+                    activeCore.get()?.setDialEvent(0, true)
                 }
             }
             else -> {
@@ -230,10 +257,18 @@ class TamaColorSession {
         val lower = buttonId.lowercase()
         when {
             lower.contains("nfc") || lower.contains("touch") -> {
-                synchronized(handleLock) {
-                    val h = nativeHandle.get()
-                    if (h != 0L) TamaColorNative.nativeNfcTouch(h, false)
+                synchronized(coreLock) {
+                    activeCore.get()?.setNfcTouch(false)
                 }
+            }
+            lower == "btndialpress" || lower == "dialpress" -> {
+                buttonMask.getAndUpdate { it and 8.inv() }
+                synchronized(coreLock) {
+                    activeCore.get()?.setDialEvent(0, false)
+                }
+            }
+            lower == "btndialup" || lower == "dialup" || lower == "btndialdown" || lower == "dialdown" -> {
+                // Quadrature step already queued on press
             }
             else -> {
                 val bit = mapButtonBit(lower)
@@ -242,11 +277,10 @@ class TamaColorSession {
         }
     }
 
-    fun exportStateBytes(): ByteArray? = synchronized(handleLock) {
-        val h = nativeHandle.get()
-        if (h == 0L) return null
-        TamaColorNative.nativeFlushSave(h, savPath)
-        TamaColorNative.nativeExportState(h)
+    fun exportStateBytes(): ByteArray? = synchronized(coreLock) {
+        val core = activeCore.get() ?: return null
+        runCatching { core.flushSave(savPath) }
+        runCatching { core.exportStateBytes() }.getOrNull()
     }
 
     private fun mapButtonBit(lower: String): Int = when {
@@ -256,7 +290,7 @@ class TamaColorSession {
         else -> 0
     }
 
-    private fun applyAndroidRtcInternal(h: Long): String {
+    private fun applyAndroidRtcInternal(core: KotlinColorCore): String {
         val cal = Calendar.getInstance()
         val year = cal.get(Calendar.YEAR)
         val month = cal.get(Calendar.MONTH) + 1
@@ -265,15 +299,17 @@ class TamaColorSession {
         val hour24 = cal.get(Calendar.HOUR_OF_DAY)
         val minute = cal.get(Calendar.MINUTE)
         val second = cal.get(Calendar.SECOND)
-        TamaColorNative.nativeSyncClock(h, year, month, day, dow, hour24, minute, second)
+        core.syncClock(year, month, day, dow, hour24, minute, second)
         val h12 = if (hour24 % 12 == 0) 12 else hour24 % 12
         val ampm = if (hour24 >= 12) "PM" else "AM"
-        return "Synced S1C33 hardware RTC to $h12:${"%02d".format(minute)} $ampm ($month/$day/$year)"
+        return "Synced ${core.coreTag} RTC to $h12:${"%02d".format(minute)} $ampm ($month/$day/$year)"
     }
 
     private fun runLoop() {
-        val pixels = IntArray(PANEL_W * PANEL_H)
-        val audioBuf = ByteArray(40 * 256)
+        val initialCore = activeCore.get() ?: return
+        var panelW = initialCore.panelWidth.coerceAtLeast(1)
+        var panelH = initialCore.panelHeight.coerceAtLeast(1)
+        var pixels = IntArray(panelW * panelH)
         val startNs = System.nanoTime()
         var nextFrameNs = startNs
         var lastFlashFlushMs = SystemClock.uptimeMillis()
@@ -287,35 +323,47 @@ class TamaColorSession {
 
             val nowNs = System.nanoTime()
             val relSec = (nowNs - startNs) / 1e9
-            val audioBytes = synchronized(handleLock) {
-                val h = nativeHandle.get()
-                if (h == 0L) return@synchronized -1
-                TamaColorNative.nativeStepFrame(
-                    handle = h,
+            var audioBatch: ByteArray? = null
+            var pcmPair: Pair<ShortArray, Int>? = null
+            var ok = false
+
+            synchronized(coreLock) {
+                val core = activeCore.get() ?: return@synchronized
+                if (core.panelWidth != panelW || core.panelHeight != panelH) {
+                    panelW = core.panelWidth.coerceAtLeast(1)
+                    panelH = core.panelHeight.coerceAtLeast(1)
+                    pixels = IntArray(panelW * panelH)
+                }
+                audioBatch = core.stepFrame(
                     btnMask = buttonMask.get(),
                     rtcMult = rtcMult.get(),
                     stayAwake = stayAwake.get(),
                     wallRelSec = relSec,
-                    outPixels = pixels,
-                    outAudio = audioBuf
+                    outPixels = pixels
                 )
+                pcmPair = core.drainPcmSamples()
+                ok = true
             }
-            if (audioBytes < 0) break
+            if (!ok) break
 
             val cb = callbacks
             if (cb != null) {
-                cb.onFrame(pixels, PANEL_W, PANEL_H)
-                if (audioBytes > 0) {
-                    cb.onAudioBatch(audioBuf.copyOf(audioBytes))
+                cb.onFrame(pixels, panelW, panelH)
+                val batch = audioBatch
+                if (batch != null && batch.isNotEmpty()) {
+                    cb.onAudioBatch(batch)
+                }
+                val pcm = pcmPair
+                if (pcm != null && pcm.first.isNotEmpty()) {
+                    cb.onPcmAudio(pcm.first, pcm.second)
                 }
             }
 
             val nowMs = SystemClock.uptimeMillis()
             if (nowMs - lastFlashFlushMs >= FLASH_FLUSH_INTERVAL_MS) {
                 lastFlashFlushMs = nowMs
-                synchronized(handleLock) {
-                    val h = nativeHandle.get()
-                    if (h != 0L) TamaColorNative.nativeFlushSave(h, savPath)
+                synchronized(coreLock) {
+                    activeCore.get()?.let { runCatching { it.flushSave(savPath) } }
                 }
             }
 

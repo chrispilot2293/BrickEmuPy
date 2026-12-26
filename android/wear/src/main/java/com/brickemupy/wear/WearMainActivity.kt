@@ -354,7 +354,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         if (isAmbientState) {
             notifyAmbientFrameIfNeeded(now)
         } else {
-            runOnUiThread { viewRef?.get()?.updateVram(copy) }
+            runOnUiThread { viewRef?.get()?.updateVram(copy, instant = true) }
         }
         if (gameId != null && now - lastVramSaveMs > 2500L) {
             lastVramSaveMs = now

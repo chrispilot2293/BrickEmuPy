@@ -255,6 +255,7 @@ class AudioEngine {
                         ch.mixInto(mixBuf, CHUNK_SAMPLES)
                     }
                 }
+                mixPcmInto(mixBuf, CHUNK_SAMPLES)
                 if (!muted && volume > 0.001f) {
                     val vol = volume.toDouble()
                     for (i in 0 until CHUNK_SAMPLES) {
@@ -276,6 +277,64 @@ class AudioEngine {
             priority = Thread.MAX_PRIORITY
             isDaemon = true
             start()
+        }
+    }
+
+    private val pcmLock = Any()
+    private val pcmRing = ShortArray(16384)
+    private var pcmReadPos = 0
+    private var pcmWritePos = 0
+    private var pcmCount = 0
+
+    /**
+     * Submits raw 16-bit mono PCM samples (resampling linearly to 44.1 kHz if needed)
+     * for Kotlin color cores such as Tamagotchi Paradise (capybara) and ON/Meets (nijiiro).
+     */
+    fun submitPcmSamples(samples: ShortArray, srcSampleRate: Int = SAMPLE_RATE) {
+        if (samples.isEmpty() || srcSampleRate <= 0) return
+        synchronized(pcmLock) {
+            val mask = pcmRing.size - 1
+            if (srcSampleRate == SAMPLE_RATE) {
+                for (s in samples) {
+                    if (pcmCount >= pcmRing.size) {
+                        pcmReadPos = (pcmReadPos + 1) and mask
+                        pcmCount--
+                    }
+                    pcmRing[pcmWritePos] = s
+                    pcmWritePos = (pcmWritePos + 1) and mask
+                    pcmCount++
+                }
+            } else {
+                val outLen = ((samples.size.toLong() * SAMPLE_RATE) / srcSampleRate).toInt().coerceAtLeast(1)
+                val step = (samples.size - 1).coerceAtLeast(0).toDouble() / outLen.toDouble()
+                for (i in 0 until outLen) {
+                    val pos = i * step
+                    val idx = pos.toInt().coerceIn(0, samples.size - 1)
+                    val next = (idx + 1).coerceAtMost(samples.size - 1)
+                    val frac = pos - idx
+                    val v = (samples[idx] * (1.0 - frac) + samples[next] * frac).toInt().coerceIn(-32768, 32767).toShort()
+                    if (pcmCount >= pcmRing.size) {
+                        pcmReadPos = (pcmReadPos + 1) and mask
+                        pcmCount--
+                    }
+                    pcmRing[pcmWritePos] = v
+                    pcmWritePos = (pcmWritePos + 1) and mask
+                    pcmCount++
+                }
+            }
+        }
+    }
+
+    private fun mixPcmInto(buffer: DoubleArray, size: Int) {
+        synchronized(pcmLock) {
+            if (pcmCount == 0) return
+            val mask = pcmRing.size - 1
+            val n = min(size, pcmCount)
+            for (i in 0 until n) {
+                buffer[i] += pcmRing[pcmReadPos].toDouble() * 0.35
+                pcmReadPos = (pcmReadPos + 1) and mask
+            }
+            pcmCount -= n
         }
     }
 
@@ -336,6 +395,11 @@ class AudioEngine {
     fun reset() {
         channels.values.forEach { it.reset() }
         channels.clear()
+        synchronized(pcmLock) {
+            pcmReadPos = 0
+            pcmWritePos = 0
+            pcmCount = 0
+        }
     }
 
     fun setMuted(isMuted: Boolean) {

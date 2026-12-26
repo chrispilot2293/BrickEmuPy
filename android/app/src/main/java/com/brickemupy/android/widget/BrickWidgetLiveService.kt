@@ -910,6 +910,11 @@ class BrickWidgetLiveService : Service() {
                             runtime.audioEngine.submitBatch(packedEvents)
                         }
                     }
+                    override fun onPcmAudio(samples: ShortArray, sampleRate: Int) {
+                        if (shouldEmulateLocally() && !globalMuted && runtime.soundEnabled) {
+                            runtime.audioEngine.submitPcmSamples(samples, sampleRate)
+                        }
+                    }
                     override fun onAudioReset() {
                         runtime.audioEngine.reset()
                     }

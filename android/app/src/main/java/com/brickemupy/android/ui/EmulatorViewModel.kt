@@ -11,6 +11,7 @@ import android.view.KeyEvent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.brickemupy.android.data.AppPreferencesState
+import com.brickemupy.android.data.DeviceShellOption
 import com.brickemupy.android.data.GameRepository
 import com.brickemupy.android.data.MissingRomException
 import com.brickemupy.android.data.SettingsStore
@@ -48,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.lang.ref.WeakReference
 
 enum class AppDestination(val label: String) {
@@ -81,6 +83,11 @@ data class EmulatorUiState(
     val clockSyncSupported: Boolean = false,
     val pairedWatches: List<PairedWatchInfo> = emptyList(),
     val isSyncingToWatch: Boolean = false,
+    val availableShells: List<DeviceShellOption> = emptyList(),
+    val activeShellSpec: String = "",
+    val activeVdpName: String? = null,
+    val linkedPeerGame: BrickGameEntry? = null,
+    val linkedPeerScene: BrickSvgScene? = null,
     val prefs: AppPreferencesState = AppPreferencesState()
 ) {
     val activeControlProfile: GameControlProfile?
@@ -99,6 +106,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     private val repository = GameRepository(appContext)
     private val bridge = EmulatorBridge(appContext)
     private val colorSession = TamaColorSession()
+    private val peerBridge = EmulatorBridge(appContext)
+    private val peerColorSession = TamaColorSession()
     private val audioEngine = AudioEngine()
     private val wearSyncManager = WearSyncManager(appContext)
     private val sessionMutex = Mutex()
@@ -119,9 +128,12 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     private var handheldViewRef: WeakReference<BrickHandheldView>? = null
+    private var peerHandheldViewRef: WeakReference<BrickHandheldView>? = null
     private val activeHardwareKeys = mutableSetOf<Int>()
     @Volatile
     private var isColorSessionActive: Boolean = false
+    @Volatile
+    private var isPeerColorSessionActive: Boolean = false
     @Volatile
     private var lastVramPersistMs: Long = 0L
     @Volatile
@@ -294,6 +306,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         handheldViewRef = if (view != null) WeakReference(view) else null
     }
 
+    fun attachPeerHandheldView(view: BrickHandheldView?) {
+        peerHandheldViewRef = if (view != null) WeakReference(view) else null
+    }
+
     fun navigateTo(dest: AppDestination) {
         _uiState.update {
             it.copy(
@@ -319,11 +335,26 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         handheldViewRef?.get()?.resetViewport()
     }
 
+    private fun stopLinkedPeerInternal() {
+        val peer = _uiState.value.linkedPeerGame
+        val active = _uiState.value.activeGame
+        runCatching { colorSession.setLinkPeer(null) }
+        runCatching { bridge.setLinkPeer(null) }
+        if (peer != null) {
+            val peerSaveId = if (active != null && active.id == peer.id) "${peer.id}_peer2" else peer.id
+            val peerBytes = if (isPeerColorSessionActive) peerColorSession.exportStateBytes() else peerBridge.exportStateBytes()
+            peerBytes?.let { repository.saveStateBytes(peerSaveId, it) }
+        }
+        peerColorSession.stop()
+        peerBridge.stopSession()
+        isPeerColorSessionActive = false
+        peerHandheldViewRef?.get()?.clearColorFrame()
+    }
+
     fun loadGame(entry: BrickGameEntry) {
         viewModelScope.launch {
             sessionMutex.withLock {
                 val prevGame = _uiState.value.activeGame
-                val oldScene = _uiState.value.activeScene
                 val wasStopped = _uiState.value.isStopped
                 _uiState.update {
                     it.copy(
@@ -334,13 +365,16 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                         errorMessage = null,
                         missingRomPrompt = null,
                         pressedButtonIds = emptySet(),
-                        isEditingOverlay = false
+                        isEditingOverlay = false,
+                        linkedPeerGame = null,
+                        linkedPeerScene = null
                     )
                 }
 
-                // Automatically save & completely kill the currently running ROM before launching the new one!
+                // Automatically save & completely kill any linked peer + currently running ROM before launching the new one!
                 withContext(Dispatchers.IO) {
                     PhoneWearMirrorService.stopMirror(appContext)
+                    stopLinkedPeerInternal()
                     if (prevGame != null && !wasStopped) {
                         exportCurrentStateBytes()?.let { repository.saveStateBytes(prevGame.id, it) }
                         latestVramBytes?.let { repository.saveVramSnapshot(prevGame.id, it) }
@@ -359,6 +393,13 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 try {
                     val prepared = repository.prepareSession(entry, prefs)
                     val savedState = withContext(Dispatchers.IO) { repository.loadStateBytes(entry.id) }
+                    val shells = repository.listShellOptionsForGame(entry.id)
+                    val activeShellSpec = prefs.deviceShellOverrides[entry.id] ?: ""
+                    val vdpFilePath = if (entry.isPsTama) prefs.deviceVdpPaths[entry.id] else null
+                    val vdpFile = vdpFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                    val vdpBytes = vdpFile?.let { withContext(Dispatchers.IO) { runCatching { it.readBytes() }.getOrNull() } }
+                    val activeVdpName = vdpFile?.name?.substringAfter('_', vdpFile.name)
+
                     attentionDetector.resetForSession(
                         prepared.svgScene,
                         hasDedicatedAttentionIcon = !entry.isColorTama
@@ -368,6 +409,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                         it.copy(
                             activeGame = entry,
                             activeScene = prepared.svgScene,
+                            availableShells = shells,
+                            activeShellSpec = activeShellSpec,
+                            activeVdpName = activeVdpName,
                             isLoadingGame = false,
                             isPaused = false,
                             isStopped = false,
@@ -377,7 +421,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     }
                     settingsStore.setLastGameId(entry.id)
 
-                    // Start either native-C S1C33 Color Tamagotchi core OR Python BrickEmuPy core
+                    // Start 100% pure-Kotlin Color Tamagotchi core OR Classic core
                     val clockSupported = withContext(Dispatchers.IO) {
                         if (entry.isColorTama) {
                             val devKey = prepared.colorDeviceKey ?: "idl"
@@ -390,13 +434,14 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                 savPath = savPath,
                                 initialStateBytes = savedState,
                                 autoSync = prefs.autoSyncClock,
-                                cb = createColorCallbacks(entry.id)
+                                cb = createColorCallbacks(entry.id),
+                                initialVdpBytes = vdpBytes
                             )
                             isColorSessionActive = started
                             if (started) {
                                 colorSession.setSpeed(prefs.emulationSpeed)
                             }
-                            started // All S1C33 Color Tamagotchis have hardware BCD RTC!
+                            started // All Color Tamagotchis (S1C33, ON/Meets, Paradise) have hardware RTC!
                         } else {
                             isColorSessionActive = false
                             val supported = bridge.startSession(
@@ -450,13 +495,14 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     /**
      * Saves progress cleanly and completely kills the currently running ROM (CPU thread, audio,
-     * background mirror, screen-off keep-alive, and live widget runner).
+     * linked peer, background mirror, screen-off keep-alive, and live widget runner).
      */
     fun stopEmulation() {
         viewModelScope.launch {
             sessionMutex.withLock {
                 val active = _uiState.value.activeGame
                 withContext(Dispatchers.IO) {
+                    stopLinkedPeerInternal()
                     if (active != null) {
                         exportCurrentStateBytes()?.let { repository.saveStateBytes(active.id, it) }
                         latestVramBytes?.let { repository.saveVramSnapshot(active.id, it) }
@@ -478,6 +524,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update {
                     it.copy(
                         activeScene = null,
+                        linkedPeerGame = null,
+                        linkedPeerScene = null,
                         isPaused = false,
                         isStopped = true,
                         isLoadingGame = false,
@@ -498,7 +546,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 val now = android.os.SystemClock.uptimeMillis()
                 if (now - lastColorWearPushMs >= 95L) {
                     lastColorWearPushMs = now
-                    val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 70)
+                    val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 70, width = width, height = height)
                     PhoneWearMirrorHub.broadcastColorFrame(appContext, jpg, gameId = gameId)
                 }
             }
@@ -509,6 +557,12 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 PhoneWearMirrorHub.broadcastAudio(appContext, packedEvents)
             } else {
                 audioEngine.submitBatch(packedEvents)
+            }
+        }
+
+        override fun onPcmAudio(samples: ShortArray, sampleRate: Int) {
+            if (!PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
+                audioEngine.submitPcmSamples(samples, sampleRate)
             }
         }
 
@@ -591,6 +645,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             PhoneWearMirrorHub.setKeepAliveEngineActive(false)
             BrickWidgetLiveService.setKeepAliveEngineActive(appContext, false)
             if (isColorSessionActive) colorSession.pause() else bridge.pause()
+            if (_uiState.value.linkedPeerGame != null) {
+                if (isPeerColorSessionActive) peerColorSession.pause() else peerBridge.pause()
+            }
             audioEngine.reset()
             PhoneWearMirrorHub.broadcastAudioReset(appContext)
             val active = state.activeGame
@@ -608,6 +665,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 if (state.prefs.autoSyncClock && state.clockSyncSupported) {
                     bridge.syncClockToAndroidNow(force = false)
                 }
+            }
+            if (_uiState.value.linkedPeerGame != null) {
+                if (isPeerColorSessionActive) peerColorSession.resume() else peerBridge.resume()
             }
         }
     }
@@ -639,6 +699,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
         if (!haltedByUser && active != null) {
             if (isColorSessionActive) colorSession.pause() else bridge.pause()
+            if (state.linkedPeerGame != null) {
+                if (isPeerColorSessionActive) peerColorSession.pause() else peerBridge.pause()
+            }
             audioEngine.reset()
         }
 
@@ -700,6 +763,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 if (state.prefs.autoSyncClock && state.clockSyncSupported) {
                     bridge.syncClockToAndroidNow(force = false)
                 }
+            }
+            if (state.linkedPeerGame != null) {
+                if (isPeerColorSessionActive) peerColorSession.resume() else peerBridge.resume()
             }
         }
         refreshPairedWatches()
@@ -1114,6 +1180,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     settingsStore.setSoundRomOverride(gameEntry.id, savedPath)
                 } else {
                     settingsStore.setRomOverride(gameEntry.id, savedPath)
+                    // Clear stale saved CPU snapshot from any previous ROM dump so the new ROM boots cleanly
+                    withContext(Dispatchers.IO) { repository.deleteStateBytes(gameEntry.id) }
                 }
                 val refreshedPrefs = settingsStore.stateFlow.first()
                 val catalog = repository.loadCatalog(refreshedPrefs)
@@ -1121,7 +1189,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update {
                     it.copy(
                         catalog = catalog,
-                        statusMessage = if (isSoundRom) "Attached sound ROM" else "ROM attached! Launching ${updatedEntry.displayName}"
+                        statusMessage = if (isSoundRom) "Attached sound ROM" else "ROM updated! Launching ${updatedEntry.displayName}"
                     )
                 }
                 if (!isSoundRom) {
@@ -1130,6 +1198,243 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = "Could not attach ROM: ${e.message}") }
             }
+        }
+    }
+
+    // --- Custom Device Shell Switcher ---
+    fun refreshShellOptionsForActiveGame() {
+        val active = _uiState.value.activeGame ?: return
+        viewModelScope.launch {
+            val shells = repository.listShellOptionsForGame(active.id)
+            val currentSpec = _uiState.value.prefs.deviceShellOverrides[active.id] ?: ""
+            _uiState.update {
+                it.copy(
+                    availableShells = shells,
+                    activeShellSpec = currentSpec
+                )
+            }
+        }
+    }
+
+    fun selectShellForActiveGame(spec: String) {
+        val active = _uiState.value.activeGame ?: return
+        viewModelScope.launch {
+            settingsStore.setDeviceShellOverride(active.id, spec.ifBlank { null })
+            val updatedPrefs = settingsStore.stateFlow.first()
+            val newScene = repository.reloadShellScene(active, updatedPrefs)
+            val shells = repository.listShellOptionsForGame(active.id)
+            val label = shells.firstOrNull { it.spec == spec }?.name ?: "Default Shell"
+            _uiState.update {
+                it.copy(
+                    activeScene = newScene ?: it.activeScene,
+                    availableShells = shells,
+                    activeShellSpec = spec,
+                    statusMessage = "Shell switched to $label"
+                )
+            }
+            if (newScene != null) {
+                latestVramBytes?.let { handheldViewRef?.get()?.updateVram(it, instant = true) }
+            }
+        }
+    }
+
+    fun onImportCustomShellForActiveGame(uri: Uri) {
+        val active = _uiState.value.activeGame ?: return
+        viewModelScope.launch {
+            try {
+                val imported = repository.importCustomShellSvg(active.id, uri)
+                selectShellForActiveGame(imported.spec)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = "Could not import SVG shell: ${e.message}") }
+            }
+        }
+    }
+
+    // --- Tamagotchi P's Virtual Deco Pierce (VDP) ---
+    fun onAttachVdpForActiveGame(uri: Uri) {
+        val active = _uiState.value.activeGame ?: return
+        if (!active.isPsTama) {
+            _uiState.update { it.copy(statusMessage = "Virtual Deco Pierce is only supported on Tamagotchi P's") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val path = repository.importVdpFileForGame(active.id, uri)
+                val bytes = withContext(Dispatchers.IO) { File(path).readBytes() }
+                val attached = withContext(Dispatchers.IO) { colorSession.attachVdp(bytes) }
+                if (attached) {
+                    settingsStore.setDeviceVdpPath(active.id, path)
+                    val displayName = File(path).name.substringAfter('_', File(path).name)
+                    _uiState.update {
+                        it.copy(
+                            activeVdpName = displayName,
+                            statusMessage = "Attached Virtual Deco Pierce: $displayName"
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(errorMessage = "Unrecognized VDP / Deco Pierce file format")
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = "Could not attach VDP: ${e.message}") }
+            }
+        }
+    }
+
+    fun ejectVdpForActiveGame() {
+        val active = _uiState.value.activeGame ?: return
+        viewModelScope.launch {
+            settingsStore.setDeviceVdpPath(active.id, null)
+            withContext(Dispatchers.IO) { colorSession.attachVdp(null) }
+            _uiState.update {
+                it.copy(
+                    activeVdpName = null,
+                    statusMessage = "Ejected Virtual Deco Pierce"
+                )
+            }
+        }
+    }
+
+    // --- Dual-Device Concurrent Emulation & Virtual Link (IR / NFC / UART / 2-Pin) ---
+    fun startLinkedPeerDevice(peerEntry: BrickGameEntry) {
+        val active = _uiState.value.activeGame ?: return
+        if (_uiState.value.isStopped) return
+        viewModelScope.launch {
+            sessionMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    stopLinkedPeerInternal()
+                }
+                val prefs = _uiState.value.prefs
+                try {
+                    val prepared = repository.prepareSession(peerEntry, prefs)
+                    val sameAsPrimary = active.id == peerEntry.id
+                    val peerSaveId = if (sameAsPrimary) "${peerEntry.id}_peer2" else peerEntry.id
+                    val peerSavedState = withContext(Dispatchers.IO) { repository.loadStateBytes(peerSaveId) }
+                    val peerColorSavePath = if (peerEntry.isColorTama) {
+                        val base = prepared.colorSavePath ?: ""
+                        if (sameAsPrimary && base.endsWith(".sav")) {
+                            base.removeSuffix(".sav") + "_peer2.sav"
+                        } else {
+                            base
+                        }
+                    } else null
+
+                    val started = withContext(Dispatchers.IO) {
+                        if (peerEntry.isColorTama) {
+                            val devKey = prepared.colorDeviceKey ?: "idl"
+                            val romPath = prepared.resolvedRomPath
+                                ?: throw MissingRomException(peerEntry, peerEntry.romPathRaw?.substringAfterLast('/') ?: "${peerEntry.displayName}.bin")
+                            val ok = peerColorSession.start(
+                                deviceKey = devKey,
+                                romPath = romPath,
+                                savPath = peerColorSavePath ?: "",
+                                initialStateBytes = peerSavedState,
+                                autoSync = prefs.autoSyncClock,
+                                cb = createPeerColorCallbacks()
+                            )
+                            isPeerColorSessionActive = ok
+                            if (ok) {
+                                peerColorSession.setSpeed(prefs.emulationSpeed)
+                                if (isColorSessionActive) {
+                                    colorSession.setLinkPeer(peerColorSession)
+                                }
+                            }
+                            ok
+                        } else {
+                            isPeerColorSessionActive = false
+                            peerBridge.startSession(
+                                configJson = prepared.resolvedConfigJson,
+                                callbacks = createPeerEmulatorCallbacks(),
+                                autoSyncClock = prefs.autoSyncClock,
+                                initialStateBytes = peerSavedState
+                            )
+                            peerBridge.setSpeed(prefs.emulationSpeed)
+                            if (!isColorSessionActive) {
+                                bridge.setLinkPeer(peerBridge)
+                            }
+                            true
+                        }
+                    }
+
+                    if (started) {
+                        _uiState.update {
+                            it.copy(
+                                linkedPeerGame = peerEntry,
+                                linkedPeerScene = prepared.svgScene,
+                                statusMessage = "Linked with ${peerEntry.displayName} (Virtual Link active)"
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(errorMessage = "Could not start linked device ${peerEntry.displayName}")
+                        }
+                    }
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(errorMessage = "Link failed: ${e.message ?: "Unable to start peer device"}")
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopLinkedPeerDevice() {
+        viewModelScope.launch {
+            sessionMutex.withLock {
+                val peerName = _uiState.value.linkedPeerGame?.displayName
+                withContext(Dispatchers.IO) {
+                    stopLinkedPeerInternal()
+                }
+                _uiState.update {
+                    it.copy(
+                        linkedPeerGame = null,
+                        linkedPeerScene = null,
+                        statusMessage = peerName?.let { n -> "Disconnected $n" } ?: "Disconnected linked device"
+                    )
+                }
+            }
+        }
+    }
+
+    fun pressPeerButton(buttonId: String) {
+        if (_uiState.value.isPaused || _uiState.value.isStopped || _uiState.value.linkedPeerGame == null) return
+        if (isPeerColorSessionActive) peerColorSession.pressButton(buttonId) else peerBridge.pressButton(buttonId)
+        peerHandheldViewRef?.get()?.setExternalButtonHighlight(buttonId, true)
+        triggerHaptic(_uiState.value.prefs.globalControls.hapticStrength)
+    }
+
+    fun releasePeerButton(buttonId: String) {
+        if (_uiState.value.isPaused || _uiState.value.isStopped || _uiState.value.linkedPeerGame == null) return
+        if (isPeerColorSessionActive) peerColorSession.releaseButton(buttonId) else peerBridge.releaseButton(buttonId)
+        peerHandheldViewRef?.get()?.setExternalButtonHighlight(buttonId, false)
+    }
+
+    private fun createPeerColorCallbacks(): TamaColorCallbacks = object : TamaColorCallbacks {
+        override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
+            peerHandheldViewRef?.get()?.updateColorFrame(pixelsArgb, width, height)
+        }
+        override fun onAudioBatch(packedEvents: ByteArray) {}
+        override fun onAudioReset() {}
+        override fun onClockSyncResult(success: Boolean, message: String) {}
+        override fun onError(message: String) {
+            _uiState.update { it.copy(errorMessage = "Linked device error: $message") }
+        }
+    }
+
+    private fun createPeerEmulatorCallbacks(): EmulatorCallbacks = object : EmulatorCallbacks {
+        override fun onReady() {}
+        override fun onVram(vram: ByteArray) {
+            peerHandheldViewRef?.get()?.updateVram(vram)
+        }
+        override fun onAudioBatch(packedEvents: ByteArray) {}
+        override fun onAudioReset() {}
+        override fun onSvgElement(elementId: String, visible: Boolean) {
+            peerHandheldViewRef?.get()?.updateSvgOutput(elementId, visible)
+        }
+        override fun onClockSyncResult(success: Boolean, message: String) {}
+        override fun onError(message: String) {
+            _uiState.update { it.copy(errorMessage = "Linked device error: $message") }
         }
     }
 
@@ -1150,6 +1455,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         BrickWidgetLiveService.setMainAppForeground(false)
         BrickWidgetLiveService.setKeepAliveEngineActive(appContext, false)
         EmugotchiKeepAliveService.stop(appContext)
+        stopLinkedPeerInternal()
         colorSession.stop()
         bridge.stopSession()
         audioEngine.stop()

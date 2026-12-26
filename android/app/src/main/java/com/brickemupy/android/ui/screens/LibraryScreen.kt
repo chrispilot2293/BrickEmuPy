@@ -491,14 +491,29 @@ private fun GameLibraryCard(
             Spacer(Modifier.width(10.dp))
 
             if (game.isPlayable) {
-                FilledTonalButton(
-                    onClick = onPlay,
-                    shape = MaterialTheme.shapes.large,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Play")
+                    if (game.romPathRaw != null) {
+                        IconButton(onClick = onAttachRom) {
+                            Icon(
+                                imageVector = Icons.Rounded.UploadFile,
+                                contentDescription = "Change ROM file for ${game.displayName}",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = onPlay,
+                        shape = MaterialTheme.shapes.large,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play")
+                    }
                 }
             } else {
                 OutlinedButton(

@@ -52,7 +52,17 @@ data class BrickGameEntry(
         get() = romPathRaw == null || hasBundledRom || hasExternalRom
 
     val isColorTama: Boolean
-        get() = core.equals("S1C33", ignoreCase = true)
+        get() = core.equals("S1C33", ignoreCase = true) ||
+            core.equals("GPBT03", ignoreCase = true) ||
+            core.equals("SONIX_CM3", ignoreCase = true)
+
+    val isPsTama: Boolean
+        get() = fileName.equals("TamagotchiPs.brick", ignoreCase = true) ||
+            id.equals("tamaemu-ps", ignoreCase = true) ||
+            id.equals("c0100006-51c3-4a06-9006-000000000006", ignoreCase = true)
+
+    val isParadiseTama: Boolean
+        get() = core.equals("SONIX_CM3", ignoreCase = true)
 }
 
 object GameNameFormatter {
@@ -77,10 +87,14 @@ object GameNameFormatter {
         "tamagotchips" to (118 to "Nov 2012 • Color"),
         "tamagotchi4u" to (119 to "Sep 2014 • Color"),
         "tamagotchi4uplus" to (120 to "Jul 2015 • Color"),
-        "tamagotchimini2017" to (121 to "Oct 2017")
+        "tamagotchimini2017" to (121 to "Oct 2017"),
+        "tamagotchion" to (122 to "Nov 2018 • Color"),
+        "tamagotchiparadise" to (123 to "Jul 2025 • Color")
     )
 
     private val prettyTitles: Map<String, String> = mapOf(
+        "tamagotchiv3eu" to "Tamagotchi Connection V3",
+        "tamagotchiv3us" to "Tamagotchi Connection V3 (US)",
         "tamagotchipluscolor" to "Tamagotchi Plus Color",
         "tamagotchipluscolorhexagontchi" to "Tamagotchi Plus Color Hexagontchi",
         "tamagotchiid" to "Tamagotchi iD",
@@ -88,7 +102,9 @@ object GameNameFormatter {
         "tamagotchiidl" to "Tamagotchi iD L",
         "tamagotchips" to "Tamagotchi P's",
         "tamagotchi4u" to "Tamagotchi 4U",
-        "tamagotchi4uplus" to "Tamagotchi 4U+"
+        "tamagotchi4uplus" to "Tamagotchi 4U+",
+        "tamagotchion" to "Tamagotchi ON / Meets",
+        "tamagotchiparadise" to "Tamagotchi Paradise"
     )
 
     private val digimonReleaseSchedule: Map<String, Pair<Int, String>> = mapOf(

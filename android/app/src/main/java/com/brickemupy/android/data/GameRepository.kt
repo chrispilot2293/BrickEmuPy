@@ -28,6 +28,13 @@ import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+data class DeviceShellOption(
+    val id: String,
+    val name: String,
+    val spec: String, // "" = default shell, "asset:shells/...", or "file:/abs/path.svg"
+    val isCustomImported: Boolean = false
+)
+
 data class PreparedGameSession(
     val entry: BrickGameEntry,
     val resolvedConfigJson: String,
@@ -40,7 +47,7 @@ data class PreparedGameSession(
 /**
  * Discovers bundled BrickEmuPy games, SAF system-folder games, and user-imported .brick / ROM files.
  * Handles case-insensitive asset resolution (e.g. Apollo2in1.bin -> apollo2in1.bin), EEPROM saves,
- * S1C33 Color Tamagotchi NOR flash saves, live state & VRAM snapshots, and Wear OS sync bundles.
+ * Color Tamagotchi NOR flash saves, custom device shell SVGs, P's VDP pierces, and Wear OS sync bundles.
  */
 class GameRepository(private val context: Context) {
 
@@ -53,7 +60,9 @@ class GameRepository(private val context: Context) {
             "idl" to listOf("tamagotchiidl.bin", "idl.bin", "id_l.bin", "tamagotchi_idl.bin", "tamagotchi_id_l.bin"),
             "ps" to listOf("tamagotchips.bin", "ps.bin", "tamagotchi_ps.bin", "p's.bin"),
             "4u-plain" to listOf("tamagotchi4u.bin", "4u-plain.bin", "4u.bin", "tamagotchi_4u.bin"),
-            "4u" to listOf("tamagotchi4uplus.bin", "4uplus.bin", "4u+.bin", "4u_plus.bin", "tamagotchi_4u_plus.bin", "tamagotchi_4u+.bin")
+            "4u" to listOf("tamagotchi4uplus.bin", "4uplus.bin", "4u+.bin", "4u_plus.bin", "tamagotchi_4u_plus.bin", "tamagotchi_4u+.bin"),
+            "on_meets" to listOf("tamagotchion.bin", "tamagotchimeets.bin", "on_fairy.bin", "on_magic.bin", "on_wondergarden.bin", "meets_fairy.bin", "meets_magical.bin", "meets_pastel.bin", "meets_sanrio.bin", "meets_sweets.bin", "meets_fantasy.bin"),
+            "paradise" to listOf("tamagotchiparadise.bin", "paradise.bin", "paradise_land.bin", "paradise_water.bin", "paradise_sky.bin", "tamagotchi_paradise.bin")
         )
     }
 
@@ -62,6 +71,8 @@ class GameRepository(private val context: Context) {
     private val bundledAssetsDir = "bricks"
     private val importedDir: File get() = File(context.filesDir, "imported_games").apply { mkdirs() }
     private val userRomsDir: File get() = File(context.filesDir, "user_roms").apply { mkdirs() }
+    private val customShellsDir: File get() = File(context.filesDir, "custom_shells").apply { mkdirs() }
+    private val vdpDir: File get() = File(context.filesDir, "vdp_roms").apply { mkdirs() }
     private val extractedRomsDir: File get() = File(context.cacheDir, "extracted_roms").apply { mkdirs() }
     private val savesDir: File get() = File(context.filesDir, "saves").apply { mkdirs() }
     private val tamaSavesDir: File get() = File(context.filesDir, "tamaemu_saves").apply { mkdirs() }
@@ -271,12 +282,115 @@ class GameRepository(private val context: Context) {
      */
     suspend fun importUserRomForGame(gameId: String, uri: Uri, isSoundRom: Boolean): String = withContext(Dispatchers.IO) {
         val ext = if (isSoundRom) "srom" else "bin"
-        val safeId = gameId.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val dest = File(userRomsDir, "${safeId}_${if (isSoundRom) "sound" else "main"}.$ext")
+        val safe = safeId(gameId)
+        val dest = File(userRomsDir, "${safe}_${if (isSoundRom) "sound" else "main"}.$ext")
         context.contentResolver.openInputStream(uri)?.use { input ->
             dest.outputStream().use { out -> input.copyTo(out) }
         } ?: throw IllegalStateException("Cannot read selected file from system storage")
         dest.absolutePath
+    }
+
+    suspend fun importVdpFileForGame(gameId: String, uri: Uri): String = withContext(Dispatchers.IO) {
+        val rawName = queryDisplayName(uri) ?: "pierce.vdp"
+        val cleanName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dest = File(vdpDir, "${safeId(gameId)}_$cleanName")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { out -> input.copyTo(out) }
+        } ?: throw IllegalStateException("Cannot read selected VDP file from system storage")
+        dest.absolutePath
+    }
+
+    suspend fun importCustomShellSvg(gameId: String, uri: Uri): DeviceShellOption = withContext(Dispatchers.IO) {
+        val rawName = queryDisplayName(uri) ?: "custom_shell_${System.currentTimeMillis()}.svg"
+        val base = rawName.removeSuffix(".svg").removeSuffix(".SVG").replace(Regex("[^A-Za-z0-9 _-]"), "").ifBlank { "Custom Shell" }
+        val gameShellDir = File(customShellsDir, safeId(gameId)).apply { mkdirs() }
+        val safeFileName = "${base.replace(' ', '_')}_${System.currentTimeMillis() % 10000}.svg"
+        val dest = File(gameShellDir, safeFileName)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { out -> input.copyTo(out) }
+        } ?: throw IllegalStateException("Cannot read selected SVG shell")
+        DeviceShellOption(
+            id = safeFileName,
+            name = base,
+            spec = "file:${dest.absolutePath}",
+            isCustomImported = true
+        )
+    }
+
+    suspend fun listShellOptionsForGame(gameId: String): List<DeviceShellOption> = withContext(Dispatchers.IO) {
+        val out = mutableListOf(
+            DeviceShellOption(id = "default", name = "Default Shell", spec = "")
+        )
+        runCatching {
+            val manifestText = context.assets.open("$bundledAssetsDir/shells/shells_manifest.json")
+                .bufferedReader().use { it.readText() }
+            val root = json.parseToJsonElement(manifestText).jsonObject
+            root[gameId]?.jsonArray?.forEach { elem ->
+                val obj = elem.jsonObject
+                val sid = obj["id"]?.jsonPrimitive?.content ?: return@forEach
+                val sname = obj["name"]?.jsonPrimitive?.content ?: sid
+                val ap = obj["assetPath"]?.jsonPrimitive?.content ?: return@forEach
+                out.add(DeviceShellOption(id = sid, name = sname, spec = "asset:$ap"))
+            }
+        }
+        val gameShellDir = File(customShellsDir, safeId(gameId))
+        gameShellDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".svg", ignoreCase = true) }
+            ?.sortedBy { it.name.lowercase() }
+            ?.forEach { f ->
+                val label = f.nameWithoutExtension.replace('_', ' ')
+                out.add(
+                    DeviceShellOption(
+                        id = f.name,
+                        name = label,
+                        spec = "file:${f.absolutePath}",
+                        isCustomImported = true
+                    )
+                )
+            }
+        out
+    }
+
+    private fun readFaceplateSvg(
+        entry: BrickGameEntry,
+        prefs: AppPreferencesState,
+        safMap: Map<String, DocumentFile>
+    ): String? {
+        val overrideSpec = prefs.deviceShellOverrides[entry.id]
+        if (!overrideSpec.isNullOrBlank()) {
+            when {
+                overrideSpec.startsWith("asset:") -> {
+                    val rel = overrideSpec.removePrefix("asset:")
+                    runCatching {
+                        context.assets.open("$bundledAssetsDir/$rel").bufferedReader().use { it.readText() }
+                    }.getOrNull()?.let { return it }
+                }
+                overrideSpec.startsWith("file:") -> {
+                    val f = File(overrideSpec.removePrefix("file:"))
+                    if (f.exists()) {
+                        runCatching { f.readText() }.getOrNull()?.let { return it }
+                    }
+                }
+            }
+        }
+        return readTextResource(entry.facePathRaw, safMap)
+    }
+
+    /**
+     * Re-parses ONLY the SVG shell scene (e.g. after switching device shell in Play tab)
+     * without stopping or resetting the running emulator!
+     */
+    suspend fun reloadShellScene(
+        entry: BrickGameEntry,
+        prefs: AppPreferencesState
+    ): BrickSvgScene? = withContext(Dispatchers.Default) {
+        val safMap = withContext(Dispatchers.IO) { listSafFiles(prefs.systemFolderUri) }
+        val svgText = withContext(Dispatchers.IO) { readFaceplateSvg(entry, prefs, safMap) } ?: return@withContext null
+        BrickSvgScene.parse(
+            rawSvgXml = svgText,
+            buttonIds = entry.buttons.map { it.name }.toSet(),
+            svgOutputIds = entry.svgOutputElements.toSet()
+        )
     }
 
     /**
@@ -326,9 +440,9 @@ class GameRepository(private val context: Context) {
             ?: throw IllegalStateException("Game configuration is missing")
         val safMap = withContext(Dispatchers.IO) { listSafFiles(prefs.systemFolderUri) }
 
-        // 1. Resolve SVG faceplate text
+        // 1. Resolve SVG faceplate text (honoring per-device shell selection!)
         val svgText = withContext(Dispatchers.IO) {
-            readTextResource(entry.facePathRaw, safMap)
+            readFaceplateSvg(entry, prefs, safMap)
         } ?: throw IllegalStateException("Faceplate SVG not found: ${entry.facePathRaw}")
 
         val colorDeviceKey = rawObj["mask_options"]?.jsonObject
@@ -519,6 +633,13 @@ class GameRepository(private val context: Context) {
         return if (f.exists() && f.length() > 0L) runCatching { f.readBytes() }.getOrNull() else null
     }
 
+    fun deleteStateBytes(gameId: String) {
+        runCatching {
+            File(statesDir, "${safeId(gameId)}.state").delete()
+            File(vramDir, "${safeId(gameId)}.vram").delete()
+        }
+    }
+
     fun saveVramSnapshot(gameId: String, vram: ByteArray) {
         runCatching {
             val f = File(vramDir, "${safeId(gameId)}.vram")
@@ -543,7 +664,7 @@ class GameRepository(private val context: Context) {
         val safMap = listSafFiles(prefs.systemFolderUri)
         val rawObj = entry.rawConfigJson
             ?: throw IllegalStateException("Game configuration missing")
-        val svgText = readTextResource(entry.facePathRaw, safMap)
+        val svgText = readFaceplateSvg(entry, prefs, safMap)
             ?: throw IllegalStateException("SVG faceplate missing")
         val romPath = entry.romPathRaw?.let {
             resolveBinaryToFilePath(it, prefs.romOverrides[entry.id], safMap)

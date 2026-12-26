@@ -88,6 +88,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // SAF: Import a custom SVG shell for the active handheld
+    private val pickShellSvgLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onImportCustomShellForActiveGame(uri)
+        }
+    }
+
+    // SAF: Attach a Virtual Deco Pierce (.vdp / .bin) to Tamagotchi P's
+    private val pickVdpLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onAttachVdpForActiveGame(uri)
+        }
+    }
+
     // Notification permission launcher (Android 13+ for Attention Call alerts)
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -131,6 +149,8 @@ class MainActivity : ComponentActivity() {
                         pendingRomTarget = entry to isSound
                         pickRomLauncher.launch(arrayOf("*/*"))
                     },
+                    onPickCustomShellSvg = { pickShellSvgLauncher.launch(arrayOf("image/svg+xml", "*/*")) },
+                    onPickVdpFile = { pickVdpLauncher.launch(arrayOf("*/*")) },
                     onShareWearApk = {
                         val shareIntent = viewModel.createShareWearApkIntent()
                         if (shareIntent != null) {
@@ -186,6 +206,8 @@ private fun BrickEmuRootScaffold(
     onOpenDocumentPicker: () -> Unit,
     onOpenFolderPicker: () -> Unit,
     onPickRomForGame: (BrickGameEntry, Boolean) -> Unit,
+    onPickCustomShellSvg: () -> Unit,
+    onPickVdpFile: () -> Unit,
     onShareWearApk: () -> Unit,
     onRequestNotificationPermission: () -> Unit
 ) {
@@ -248,7 +270,9 @@ private fun BrickEmuRootScaffold(
                     AppDestination.PLAY -> PlayScreen(
                         uiState = uiState,
                         viewModel = viewModel,
-                        onPickRomForGame = onPickRomForGame
+                        onPickRomForGame = onPickRomForGame,
+                        onPickCustomShellSvg = onPickCustomShellSvg,
+                        onPickVdpFile = onPickVdpFile
                     )
                     AppDestination.LIBRARY -> LibraryScreen(
                         uiState = uiState,

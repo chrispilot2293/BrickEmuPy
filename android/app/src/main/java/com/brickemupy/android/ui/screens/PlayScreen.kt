@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -29,10 +30,14 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CenterFocusWeak
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Gamepad
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
@@ -43,9 +48,11 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -53,6 +60,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledIconToggleButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingToolbarDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +76,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +91,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.brickemupy.android.data.DeviceShellOption
 import com.brickemupy.android.model.BrickGameEntry
 import com.brickemupy.android.model.LcdColorPresets
 import com.brickemupy.android.model.toComposeColor
@@ -94,12 +107,17 @@ fun PlayScreen(
     uiState: EmulatorUiState,
     viewModel: EmulatorViewModel,
     onPickRomForGame: (BrickGameEntry, Boolean) -> Unit,
+    onPickCustomShellSvg: () -> Unit,
+    onPickVdpFile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val dynamicPixelArgb = colorScheme.onPrimaryContainer.toArgb()
     val dynamicReflectorArgb = colorScheme.primaryContainer.toArgb()
     val uiCollapsed = uiState.prefs.playUiCollapsed && !uiState.isEditingOverlay && uiState.missingRomPrompt == null
+    var showShellSheet by remember { mutableStateOf(false) }
+    var showLinkSheet by remember { mutableStateOf(false) }
+    var showVdpSheet by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -114,34 +132,147 @@ fun PlayScreen(
                 )
             )
     ) {
-        // 1. Hardware-Accelerated 60 FPS Handheld SVG + LCD Canvas
+        // 1. Hardware-Accelerated 60 FPS Handheld SVG + LCD Canvas (Single or Dual Linked Split-Screen!)
         if (uiState.activeScene != null && uiState.missingRomPrompt == null) {
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        top = if (uiCollapsed) 8.dp else 56.dp,
-                        bottom = if (uiCollapsed) 10.dp else 78.dp
-                    ),
-                factory = { ctx ->
-                    BrickHandheldView(ctx).apply {
-                        onButtonPressed = { id -> viewModel.pressButton(id) }
-                        onButtonReleased = { id -> viewModel.releaseButton(id) }
-                        viewModel.attachHandheldView(this)
+            val isDualActive = uiState.linkedPeerGame != null && uiState.linkedPeerScene != null
+            if (isDualActive) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = if (uiCollapsed) 8.dp else 60.dp,
+                            bottom = if (uiCollapsed) 10.dp else 80.dp,
+                            start = 6.dp,
+                            end = 6.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Primary Handheld (Device 1)
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.35f))
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    BrickHandheldView(ctx).apply {
+                                        onButtonPressed = { id -> viewModel.pressButton(id) }
+                                        onButtonReleased = { id -> viewModel.releaseButton(id) }
+                                        viewModel.attachHandheldView(this)
+                                    }
+                                },
+                                update = { view ->
+                                    view.resolvedDynamicPixelColor = dynamicPixelArgb
+                                    view.resolvedDynamicReflectorColor = dynamicReflectorArgb
+                                    view.lcdStyle = uiState.activeLcdStyle
+                                    view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
+                                    view.controlSettings = uiState.prefs.globalControls
+                                    view.scene = uiState.activeScene
+                                    viewModel.attachHandheldView(view)
+                                }
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colorScheme.primaryContainer.copy(alpha = 0.88f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = "1 • ${uiState.activeGame?.displayName ?: "Primary"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
-                },
-                update = { view ->
-                    view.resolvedDynamicPixelColor = dynamicPixelArgb
-                    view.resolvedDynamicReflectorColor = dynamicReflectorArgb
-                    view.lcdStyle = uiState.activeLcdStyle
-                    view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
-                    view.controlSettings = uiState.prefs.globalControls
-                    view.scene = uiState.activeScene
-                    viewModel.attachHandheldView(view)
+
+                    // Linked Peer Handheld (Device 2)
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, colorScheme.tertiary.copy(alpha = 0.45f))
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    BrickHandheldView(ctx).apply {
+                                        onButtonPressed = { id -> viewModel.pressPeerButton(id) }
+                                        onButtonReleased = { id -> viewModel.releasePeerButton(id) }
+                                        viewModel.attachPeerHandheldView(this)
+                                    }
+                                },
+                                update = { view ->
+                                    view.resolvedDynamicPixelColor = dynamicPixelArgb
+                                    view.resolvedDynamicReflectorColor = dynamicReflectorArgb
+                                    view.lcdStyle = uiState.prefs.lcdStyleFor(uiState.linkedPeerGame?.id)
+                                    view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
+                                    view.controlSettings = uiState.prefs.globalControls
+                                    view.scene = uiState.linkedPeerScene
+                                    viewModel.attachPeerHandheldView(view)
+                                }
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colorScheme.tertiaryContainer.copy(alpha = 0.88f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = "2 • ${uiState.linkedPeerGame?.displayName ?: "Linked"} (LINKED)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
                 }
-            )
-            DisposableEffect(Unit) {
-                onDispose { viewModel.attachHandheldView(null) }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        viewModel.attachHandheldView(null)
+                        viewModel.attachPeerHandheldView(null)
+                    }
+                }
+            } else {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = if (uiCollapsed) 8.dp else 56.dp,
+                            bottom = if (uiCollapsed) 10.dp else 78.dp
+                        ),
+                    factory = { ctx ->
+                        BrickHandheldView(ctx).apply {
+                            onButtonPressed = { id -> viewModel.pressButton(id) }
+                            onButtonReleased = { id -> viewModel.releaseButton(id) }
+                            viewModel.attachHandheldView(this)
+                        }
+                    },
+                    update = { view ->
+                        view.resolvedDynamicPixelColor = dynamicPixelArgb
+                        view.resolvedDynamicReflectorColor = dynamicReflectorArgb
+                        view.lcdStyle = uiState.activeLcdStyle
+                        view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
+                        view.controlSettings = uiState.prefs.globalControls
+                        view.scene = uiState.activeScene
+                        viewModel.attachHandheldView(view)
+                    }
+                )
+                DisposableEffect(Unit) {
+                    onDispose { viewModel.attachHandheldView(null) }
+                }
             }
         }
 
@@ -152,85 +283,132 @@ fun PlayScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                color = colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
                 tonalElevation = 4.dp,
                 shadowElevation = 2.dp
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = uiState.activeGame?.displayName ?: "Emugotchi",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         val coreText = uiState.activeGame?.let { g ->
                             val khz = if (g.clockHz >= 1_000_000) {
-                                String.format("%.2f MHz", g.clockHz / 1_000_000.0)
+                                String.format("%.1f MHz", g.clockHz / 1_000_000.0)
                             } else {
                                 "${g.clockHz / 1000} kHz"
                             }
                             val runState = when {
                                 uiState.isStopped -> "Stopped"
                                 uiState.isPaused -> "Paused"
+                                uiState.linkedPeerGame != null -> "Linked"
                                 else -> "${uiState.prefs.emulationSpeed}x"
                             }
                             "${g.core} • $khz • $runState"
                         } ?: "Select a handheld from Library"
                         Text(
                             text = coreText,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall,
                             color = colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Shell Switcher button right alongside Watch Sync & Time Sync!
+                        if (uiState.activeGame != null) {
+                            IconButton(
+                                onClick = {
+                                    viewModel.refreshShellOptionsForActiveGame()
+                                    showShellSheet = true
+                                },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Style,
+                                    contentDescription = "Switch device shell",
+                                    tint = if (uiState.activeShellSpec.isNotBlank()) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        // Tamagotchi P's Virtual Deco Pierce (VDP) button
+                        if (uiState.activeGame?.isPsTama == true && !uiState.isStopped) {
+                            IconButton(
+                                onClick = { showVdpSheet = true },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Extension,
+                                    contentDescription = "Virtual Deco Pierce (VDP)",
+                                    tint = if (uiState.activeVdpName != null) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        // Dual-Device Virtual Link (IR / NFC / UART / 2-Pin)
+                        if (uiState.activeGame != null && !uiState.isStopped) {
+                            IconButton(
+                                onClick = { showLinkSheet = true },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (uiState.linkedPeerGame != null) Icons.Rounded.LinkOff else Icons.Rounded.Link,
+                                    contentDescription = "Link second emulated device",
+                                    tint = if (uiState.linkedPeerGame != null) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         if (uiState.pairedWatches.isNotEmpty()) {
                             IconButton(
                                 onClick = { viewModel.syncActiveGameToWatch() },
-                                enabled = !uiState.isSyncingToWatch
+                                enabled = !uiState.isSyncingToWatch,
+                                modifier = Modifier.size(38.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Watch,
                                     contentDescription = "Sync device & state to Wear OS watch",
-                                    tint = colorScheme.secondary
+                                    tint = colorScheme.secondary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
                         if (uiState.clockSyncSupported && !uiState.isStopped) {
-                            IconButton(onClick = { viewModel.syncClockNow() }) {
+                            IconButton(
+                                onClick = { viewModel.syncClockNow() },
+                                modifier = Modifier.size(38.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Schedule,
                                     contentDescription = "Align device clock & date with Android",
-                                    tint = colorScheme.primary
+                                    tint = colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
-                        if (!uiState.isStopped) {
-                            IconButton(onClick = { viewModel.resetViewport() }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CenterFocusWeak,
-                                    contentDescription = "Reset zoom",
-                                    tint = colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        IconButton(onClick = { viewModel.setPlayUiCollapsed(true) }) {
+                        IconButton(
+                            onClick = { viewModel.setPlayUiCollapsed(true) },
+                            modifier = Modifier.size(38.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.UnfoldLess,
                                 contentDescription = "Collapse UI into FABs",
-                                tint = colorScheme.onSurfaceVariant
+                                tint = colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -590,6 +768,255 @@ fun PlayScreen(
                     viewModel.navigateTo(AppDestination.COLORS)
                 }
             )
+        }
+    }
+
+    // Device Shell Switcher Sheet (built-in custom shells + Import Custom .svg)
+    if (showShellSheet) {
+        val shellSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showShellSheet = false },
+            sheetState = shellSheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Device Shells", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            text = "${uiState.activeGame?.displayName ?: "Handheld"} • ${uiState.availableShells.size} options",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colorScheme.primary
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            showShellSheet = false
+                            onPickCustomShellSvg()
+                        }
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import SVG")
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(uiState.availableShells, key = { it.spec.ifEmpty { "default" } }) { opt ->
+                        val selected = uiState.activeShellSpec == opt.spec
+                        Surface(
+                            onClick = {
+                                viewModel.selectShellForActiveGame(opt.spec)
+                                showShellSheet = false
+                            },
+                            shape = MaterialTheme.shapes.large,
+                            color = if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                            border = if (selected) BorderStroke(1.5.dp, colorScheme.primary) else null,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = opt.name,
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) colorScheme.onPrimaryContainer else colorScheme.onSurface
+                                    )
+                                    if (opt.isCustomImported) {
+                                        Text(
+                                            text = "Imported Custom Shell",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colorScheme.secondary
+                                        )
+                                    }
+                                }
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Tamagotchi P's Virtual Deco Pierce (VDP) Sheet
+    if (showVdpSheet) {
+        val vdpSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showVdpSheet = false },
+            sheetState = vdpSheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Tamagotchi P's Virtual Deco Pierce (VDP)", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = if (uiState.activeVdpName != null) {
+                        "Attached Pierce: ${uiState.activeVdpName}"
+                    } else {
+                        "No Virtual Deco Pierce attached. Select a .vdp or Deco Pierce ROM dump to link with your Tamagotchi P's."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            showVdpSheet = false
+                            onPickVdpFile()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (uiState.activeVdpName != null) "Change VDP" else "Attach VDP")
+                    }
+                    if (uiState.activeVdpName != null) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.ejectVdpForActiveGame()
+                                showVdpSheet = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Eject Pierce")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Dual-Device Emulation & Virtual Link Sheet (IR / NFC / UART / 2-Pin)
+    if (showLinkSheet) {
+        val linkSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val active = uiState.activeGame
+        val compatiblePeers = remember(uiState.catalog, active) {
+            uiState.catalog.filter { candidate ->
+                candidate.isPlayable && active != null && (
+                    (active.core.equals("S1C33", true) && candidate.core.equals("S1C33", true)) ||
+                        (active.core.equals("SPLB32", true) && candidate.core.equals("SPLB32", true)) ||
+                        (active.core.equals("E0C6200", true) && candidate.core.equals("E0C6200", true)) ||
+                        (active.core.equals("SONIX_CM3", true) && candidate.core.equals("SONIX_CM3", true))
+                    )
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showLinkSheet = false },
+            sheetState = linkSheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Text("Dual-Device Virtual Link", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (uiState.linkedPeerGame != null) {
+                        "Linked with ${uiState.linkedPeerGame.displayName} — both devices are running live with virtual IR / NFC / UART linking!"
+                    } else {
+                        "Run a second emulated handheld concurrently to connect & interact via virtual IR, NFC, UART, or 2-Pin link."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+                if (uiState.linkedPeerGame != null) {
+                    Button(
+                        onClick = {
+                            viewModel.stopLinkedPeerDevice()
+                            showLinkSheet = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Disconnect ${uiState.linkedPeerGame.displayName}")
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(10.dp))
+                }
+                if (compatiblePeers.isEmpty()) {
+                    Text(
+                        text = "No compatible playable handhelds found for ${active?.core ?: "this core"}. Attach ROMs in the Library tab first.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.tertiary
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(compatiblePeers, key = { "peer_" + it.id + "_" + it.fileName }) { peer ->
+                            Surface(
+                                onClick = {
+                                    viewModel.startLinkedPeerDevice(peer)
+                                    showLinkSheet = false
+                                },
+                                shape = MaterialTheme.shapes.large,
+                                color = colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(peer.displayName, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = "${peer.core} • Virtual Link",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colorScheme.primary
+                                        )
+                                    }
+                                    Icon(Icons.Rounded.Link, contentDescription = null, tint = colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

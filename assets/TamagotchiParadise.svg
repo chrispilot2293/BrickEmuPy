@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 436 500" width="436" height="500">
+  <defs>
+    <radialGradient id="paraShellGrad" cx="35%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#D7FFF0"/>
+      <stop offset="50%" stop-color="#6CE0B8"/>
+      <stop offset="100%" stop-color="#2FA687"/>
+    </radialGradient>
+    <linearGradient id="paraFaceGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F2FFF9"/>
+      <stop offset="55%" stop-color="#CFF5FF"/>
+      <stop offset="100%" stop-color="#FFF1C9"/>
+    </linearGradient>
+    <radialGradient id="paraDialGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFF4A8"/>
+      <stop offset="65%" stop-color="#F4C542"/>
+      <stop offset="100%" stop-color="#C9921C"/>
+    </radialGradient>
+    <radialGradient id="paraBtnGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#CBEFE2"/>
+    </radialGradient>
+  </defs>
+  <!-- Side Rotary Zoom Dial Housing (Tamagotchi Paradise signature dial!) -->
+  <rect x="352" y="176" width="56" height="128" rx="22" fill="#2A8A72" stroke="#1E6B58" stroke-width="2"/>
+  <g id="btnDialUp">
+    <rect x="358" y="182" width="44" height="36" rx="12" fill="url(#paraDialGrad)" stroke="#9C6E10" stroke-width="1.4"/>
+    <path d="M 380,192 L 388,206 L 372,206 Z" fill="#6E4A06"/>
+  </g>
+  <g id="btnDialPress">
+    <circle cx="380" cy="240" r="17" fill="#FFF7CC" stroke="#9C6E10" stroke-width="1.6"/>
+    <circle cx="380" cy="240" r="7" fill="#E0A826"/>
+  </g>
+  <g id="btnDialDown">
+    <rect x="358" y="262" width="44" height="36" rx="12" fill="url(#paraDialGrad)" stroke="#9C6E10" stroke-width="1.4"/>
+    <path d="M 380,288 L 388,274 L 372,274 Z" fill="#6E4A06"/>
+  </g>
+  <!-- Main Paradise Egg Shell -->
+  <path d="M 196,26 C 292,26 372,142 372,278 C 372,400 298,476 196,476 C 94,476 20,400 20,278 C 20,142 100,26 196,26 Z" fill="url(#paraShellGrad)" stroke="#23886D" stroke-width="2.5"/>
+  <path d="M 152,42 Q 196,25 240,42 Q 242,53 232,53 Q 196,42 160,53 Q 150,53 152,42 Z" fill="#183830" stroke="#B6F5DF" stroke-width="1.2"/>
+  <path d="M 196,68 C 272,68 334,154 334,256 C 334,348 276,414 196,414 C 116,414 58,348 58,256 C 58,154 120,68 196,68 Z" fill="url(#paraFaceGrad)" stroke="#7ED6BC" stroke-width="2"/>
+  <rect x="104" y="144" width="184" height="184" rx="18" fill="#FFFFFF" stroke="#6EC9B0" stroke-width="2"/>
+  <rect id="reflector" x="116" y="156" width="160" height="160" rx="8" fill="#141A1E" stroke="#26333B" stroke-width="1.6"/>
+  <g id="btnA"><circle cx="132" cy="382" r="22" fill="#42B596" opacity="0.45"/><circle cx="132" cy="382" r="18" fill="url(#paraBtnGrad)" stroke="#4EA88F" stroke-width="1.2"/></g>
+  <g id="btnB"><circle cx="196" cy="398" r="22" fill="#42B596" opacity="0.45"/><circle cx="196" cy="398" r="18" fill="url(#paraBtnGrad)" stroke="#4EA88F" stroke-width="1.2"/></g>
+  <g id="btnC"><circle cx="260" cy="382" r="22" fill="#42B596" opacity="0.45"/><circle cx="260" cy="382" r="18" fill="url(#paraBtnGrad)" stroke="#4EA88F" stroke-width="1.2"/></g>
+</svg>

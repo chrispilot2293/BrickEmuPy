@@ -251,7 +251,7 @@ class PhoneWearMirrorService : Service() {
                                 val now = android.os.SystemClock.uptimeMillis()
                                 if (now - lastEncMs >= 85L && PhoneWearMirrorHub.hasAnyWearConsumers()) {
                                     lastEncMs = now
-                                    val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 70)
+                                    val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 70, width = width, height = height)
                                     PhoneWearMirrorHub.broadcastColorFrame(applicationContext, jpg, gameId = entry.id)
                                 }
                             }

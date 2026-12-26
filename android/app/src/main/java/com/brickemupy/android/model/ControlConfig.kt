@@ -70,6 +70,10 @@ object ControlDefaults {
             lower.contains("select") -> "SEL"
             lower.contains("mode") -> "MODE"
             lower.contains("time") || lower.contains("clock") -> "CLK"
+            lower == "dialup" -> "DIAL+"
+            lower == "dialdown" -> "DIAL-"
+            lower == "dialpress" -> "DIAL"
+            lower == "nfc" -> "NFC"
             lower.contains("fire") || lower.contains("shoot") -> "FIRE"
             lower.contains("jump") -> "JMP"
             clean.length <= 4 -> clean.uppercase()

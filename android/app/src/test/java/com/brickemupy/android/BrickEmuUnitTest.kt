@@ -305,4 +305,91 @@ class BrickEmuUnitTest {
         hub.setWatchFaceSubscribed("wf-node-1", false)
         assertTrue(!hub.hasWatchFaceSubscribers())
     }
+
+    @Test
+    fun v3_titlesAndChronologicalOrderIncludeConnectionV3OnMeetsAndParadise() {
+        assertEquals("Tamagotchi Connection V3", GameNameFormatter.formatTitle("Tamagotchi_v3_eu.brick"))
+        assertEquals("Tamagotchi Connection V3 (US)", GameNameFormatter.formatTitle("Tamagotchi_v3_us.brick"))
+        assertEquals("Tamagotchi ON / Meets", GameNameFormatter.formatTitle("TamagotchiON.brick"))
+        assertEquals("Tamagotchi Paradise", GameNameFormatter.formatTitle("TamagotchiParadise.brick"))
+        assertEquals(GameCategory.TAMAGOTCHI, GameNameFormatter.categorize("TamagotchiON.brick", false))
+        assertEquals(GameCategory.TAMAGOTCHI, GameNameFormatter.categorize("TamagotchiParadise.brick", false))
+
+        val onOrder = GameNameFormatter.releaseInfo("TamagotchiON.brick").first
+        val paradiseOrder = GameNameFormatter.releaseInfo("TamagotchiParadise.brick").first
+        val miniOrder = GameNameFormatter.releaseInfo("TamagotchiMini2017.brick").first
+        assertTrue(miniOrder < onOrder && onOrder < paradiseOrder)
+    }
+
+    @Test
+    fun v3_kotlinClassicCoreFactoryRunsBundledE23EndToEnd() {
+        val factory = com.brickemupy.android.cores.classic.KotlinClassicCoreFactory
+        assertTrue(factory.isSupportedCore("E0C6200"))
+        assertTrue(factory.isSupportedCore("SPLB32"))
+        assertTrue(factory.isSupportedCore("HT943"))
+        assertTrue(factory.isSupportedCore("HT4BIT"))
+        assertTrue(factory.isSupportedCore("HTG12N0"))
+
+        val repoAssets = java.io.File("../assets").takeIf { it.isDirectory }
+            ?: java.io.File("../../assets")
+        val brickFile = java.io.File(repoAssets, "E23PlusMarkII96in1.brick")
+        val romFile = java.io.File(repoAssets, "E23PlusMarkII96in1.bin")
+        val sromFile = java.io.File(repoAssets, "E23PlusMarkII96in1.srom")
+        assertTrue("Bundled E23 brick file missing", brickFile.isFile)
+        assertTrue("Bundled E23 rom missing", romFile.isFile)
+
+        val root = org.json.JSONObject(brickFile.readText())
+        val mask = root.getJSONObject("mask_options")
+        mask.put("rom_path", romFile.absolutePath)
+        mask.put("sound_rom_path", sromFile.absolutePath)
+
+        val core = factory.create(root.toString())
+        assertTrue("KotlinClassicCoreFactory should instantiate HT943 for E23", core != null)
+        core!!.stepCycles(core.clockHz / 10L)
+        val vram = core.getVram()
+        assertTrue("E23 VRAM should be non-empty", vram.isNotEmpty())
+
+        val snap = core.exportStateBytes()
+        assertTrue("E23 snapshot should be non-empty", snap.isNotEmpty())
+        assertTrue("E23 snapshot import should succeed", core.importStateBytes(snap))
+    }
+
+    @Test
+    fun v3_e23SvgOverhaulAnd76CustomShellsManifestIntegrity() {
+        val repoAssets = java.io.File("../assets").takeIf { it.isDirectory }
+            ?: java.io.File("../../assets")
+
+        val e23Brick = org.json.JSONObject(java.io.File(repoAssets, "E23PlusMarkII96in1.brick").readText())
+        assertEquals(0, e23Brick.getJSONObject("display").getInt("shadow"))
+
+        val e23Svg = java.io.File(repoAssets, "E23PlusMarkII96in1.svg").readText()
+        assertTrue("E23 SVG must define id=\"reflector\"", e23Svg.contains("id=\"reflector\""))
+        assertTrue("E23 SVG must have compact 694px height", e23Svg.contains("viewBox=\"0 0 365 694\""))
+
+        val manifestFile = java.io.File(repoAssets, "shells/shells_manifest.json")
+        assertTrue("shells_manifest.json missing", manifestFile.isFile)
+        val manifest = org.json.JSONObject(manifestFile.readText())
+        val uniquePaths = mutableSetOf<String>()
+        val keys = manifest.keys()
+        while (keys.hasNext()) {
+            val arr = manifest.getJSONArray(keys.next())
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val ap = obj.getString("assetPath")
+                val f = java.io.File(repoAssets, ap)
+                assertTrue("Shell SVG missing: $ap", f.isFile && f.length() > 100L)
+                uniquePaths.add(ap)
+            }
+        }
+        assertEquals("Expected all 76 unique custom shells registered", 76, uniquePaths.size)
+    }
+
+    @Test
+    fun v3_s1c33DeviceProfilesCoverAll8ColorTamagotchis() {
+        val keys = listOf("plus-color", "plus-color-hexa", "id", "id-melody", "idl", "ps", "4u-plain", "4u")
+        for (k in keys) {
+            val profile = com.brickemupy.android.cores.s1c33.S1C33Devices.find(k)
+            assertTrue("Missing S1C33 device profile for $k", profile != null)
+        }
+    }
 }

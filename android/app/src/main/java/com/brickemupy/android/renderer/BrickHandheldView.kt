@@ -157,8 +157,7 @@ class BrickHandheldView(context: Context) : View(context) {
     fun updateVram(vram: ByteArray, instant: Boolean = false) {
         val currentScene = scene ?: return
         val blur = when {
-            instant -> 0f
-            lowPowerWatchMode -> min(lcdStyle.motionBlur, 0.20f)
+            instant || lowPowerWatchMode -> 0f
             else -> lcdStyle.motionBlur
         }
         val changed = currentScene.updateVramOpacities(vram, blur)

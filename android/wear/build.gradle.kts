@@ -91,8 +91,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 28
         targetSdk = 34
-        versionCode = 17
-        versionName = "2.1.1"
+        versionCode = 18
+        versionName = "3.0.0"
 
         ndk {
             // Python 3.10 on Chaquopy 17.2.0 supports both 32-bit and 64-bit Wear OS watches!
@@ -152,6 +152,7 @@ android {
             assets.srcDir(generatedAssetsDir)
             java.srcDirs(
                 "src/main/java",
+                File(appDir, "src/main/java/com/brickemupy/android/cores"),
                 File(appDir, "src/main/java/com/brickemupy/android/emulation"),
                 File(appDir, "src/main/java/com/brickemupy/android/model"),
                 File(appDir, "src/main/java/com/brickemupy/android/renderer")
