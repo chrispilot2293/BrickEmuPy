@@ -91,6 +91,7 @@ interface KotlinClassicCore {
     /** Optional virtual link hook (CON_V3_IR for SPLB32, CON_DGM for E0C6200). */
     fun setLinkPeer(peer: KotlinClassicCore?) {}
     fun onPeerIrPulse(active: Boolean, cycleHint: Long) {}
+    fun onPeerIrBytes(data: ByteArray) {}
     fun onPeerPinState(pinLevel: Int) {}
 }
 

@@ -27,21 +27,35 @@ data class WearGameItem(
     val core: String,
     val dir: File,
     val isSyncedFromPhone: Boolean
-)
+) {
+    val isColorTama: Boolean
+        get() = core.equals("S1C33", ignoreCase = true) ||
+            core.equals("GPBT03", ignoreCase = true) ||
+            core.equals("SONIX_CM3", ignoreCase = true)
+}
 
 data class WearPreparedGame(
     val item: WearGameItem,
     val resolvedConfigJson: String,
     val buttonIds: List<String>,
     val svgScene: BrickSvgScene,
-    val initialStateBytes: ByteArray?
+    val initialStateBytes: ByteArray?,
+    val colorDeviceKey: String? = null,
+    val resolvedRomPath: String? = null,
+    val colorSavePath: String? = null,
+    val hasLocalRom: Boolean = false
 )
 
 data class WearRemoteGameEntry(
     val id: String,
     val displayName: String,
     val core: String
-)
+) {
+    val isColorTama: Boolean
+        get() = core.equals("S1C33", ignoreCase = true) ||
+            core.equals("GPBT03", ignoreCase = true) ||
+            core.equals("SONIX_CM3", ignoreCase = true)
+}
 
 /**
  * Lock-free in-memory cache of the newest live VRAM frame per handheld so BrickLcdComplicationService
@@ -297,6 +311,10 @@ class WearSyncedStore(private val context: Context) {
         get() = prefs.getBoolean("audio_muted", false)
         set(value) = prefs.edit().putBoolean("audio_muted", value).apply()
 
+    var keepColorDisplayAwake: Boolean
+        get() = prefs.getBoolean("keep_color_display_awake", false)
+        set(value) = prefs.edit().putBoolean("keep_color_display_awake", value).apply()
+
     var activeGameId: String?
         get() = prefs.getString("active_game_id", null)
         set(value) = prefs.edit().putString("active_game_id", value).apply()
@@ -341,7 +359,7 @@ class WearSyncedStore(private val context: Context) {
 
     /**
      * Unpacks a sync ZIP received from the paired phone over Wearable ChannelClient.
-     * In Standalone mode, state syncing is disabled so existing local state.bin / eeprom.bin files
+     * In Standalone mode, state syncing is disabled so existing local state.bin / eeprom.bin / tama.sav files
      * are preserved intact and the active standalone handheld is not hijacked.
      */
     fun unpackSyncedBundle(zipBytes: ByteArray): String? {
@@ -364,10 +382,12 @@ class WearSyncedStore(private val context: Context) {
         val dir = File(syncedRoot, safeId(id)).apply { mkdirs() }
         val existingState = File(dir, "state.bin").exists()
         val existingEeprom = File(dir, "eeprom.bin").exists()
+        val existingSav = File(dir, "tama.sav").exists()
         for ((name, data) in entries) {
             if (name.contains("..") || name.contains('/')) continue
             if (isStandalone && name == "state.bin" && existingState) continue
             if (isStandalone && name == "eeprom.bin" && existingEeprom) continue
+            if (isStandalone && name == "tama.sav" && existingSav) continue
             File(dir, name).writeBytes(data)
         }
 
@@ -379,6 +399,9 @@ class WearSyncedStore(private val context: Context) {
         manifestObj["fullScreenLcd"]?.jsonPrimitive?.booleanOrNull?.let { fs ->
             // Respect user's phone setting if explicitly synced, while preserving watch usability
             if (fs) fullScreenLcdMode = true
+        }
+        manifestObj["keepColorDisplayAwake"]?.jsonPrimitive?.booleanOrNull?.let { stay ->
+            keepColorDisplayAwake = stay
         }
         manifestObj["phoneNetworkHost"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { host ->
             lastPhoneNetworkHost = host
@@ -422,15 +445,28 @@ class WearSyncedStore(private val context: Context) {
     suspend fun prepareGame(item: WearGameItem): WearPreparedGame = withContext(Dispatchers.Default) {
         val rawText = withContext(Dispatchers.IO) { File(item.dir, "game.brick").readText() }
         val svgText = withContext(Dispatchers.IO) { File(item.dir, "faceplate.svg").readText() }
+        val manifestObj = withContext(Dispatchers.IO) {
+            val mf = File(item.dir, "manifest.json")
+            if (mf.exists()) runCatching { json.parseToJsonElement(mf.readText()).jsonObject }.getOrNull() else null
+        }
         val rawObj = json.parseToJsonElement(rawText).jsonObject
 
         val romFile = File(item.dir, "rom.bin")
         val sromFile = File(item.dir, "sound.srom")
         val eepromFile = File(item.dir, "eeprom.bin")
         val stateFile = File(item.dir, "state.bin")
+        val colorSaveFile = File(item.dir, "tama.sav")
 
         val buttonIds = rawObj["buttons"]?.jsonObject?.keys?.toList() ?: emptyList()
         val svgOutputs = rawObj["peripherals"]?.jsonObject?.get("svg_output")?.jsonObject?.keys?.toSet() ?: emptySet()
+        val colorDeviceKey = manifestObj?.get("colorDeviceKey")?.jsonPrimitive?.content
+            ?: rawObj["mask_options"]?.jsonObject?.get("tamaemu_device")?.jsonPrimitive?.content
+            ?: when {
+                item.core.equals("GPBT03", ignoreCase = true) -> "on_meets"
+                item.core.equals("SONIX_CM3", ignoreCase = true) -> "paradise"
+                item.core.equals("S1C33", ignoreCase = true) -> "idl"
+                else -> null
+            }
 
         val rewritten = buildJsonObject {
             for ((k, v) in rawObj) {
@@ -484,7 +520,11 @@ class WearSyncedStore(private val context: Context) {
             resolvedConfigJson = rewritten.toString(),
             buttonIds = buttonIds,
             svgScene = scene,
-            initialStateBytes = initialState
+            initialStateBytes = initialState,
+            colorDeviceKey = colorDeviceKey,
+            resolvedRomPath = romFile.takeIf { it.exists() && it.length() > 0L }?.absolutePath,
+            colorSavePath = colorSaveFile.absolutePath,
+            hasLocalRom = romFile.exists() && romFile.length() > 0L
         )
     }
 

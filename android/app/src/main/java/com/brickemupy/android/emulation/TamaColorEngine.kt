@@ -50,12 +50,17 @@ class TamaColorSession {
             return baos.toByteArray()
         }
 
-        fun createCore(deviceKey: String, romPath: String, savPath: String): KotlinColorCore? {
+        fun createCore(
+            deviceKey: String,
+            romPath: String,
+            savPath: String,
+            onProgress: ((percent: Int, message: String) -> Unit)? = null
+        ): KotlinColorCore? {
             return when (deviceKey.lowercase()) {
                 "on_meets", "on", "meets", "gpbt03" ->
                     NijiiroColorCore.create(romPath = romPath, savPath = savPath)
                 "paradise", "sonix", "sonix_cm3", "capybara" ->
-                    CapybaraColorCore.create(romPath = romPath, savPath = savPath)
+                    CapybaraColorCore.create(romPath = romPath, savPath = savPath, onProgress = onProgress)
                 else ->
                     S1C33ColorCore.create(deviceKey = deviceKey, romPath = romPath, savPath = savPath)
             }
@@ -106,11 +111,13 @@ class TamaColorSession {
         initialStateBytes: ByteArray?,
         autoSync: Boolean,
         cb: TamaColorCallbacks,
-        initialVdpBytes: ByteArray? = null
+        initialVdpBytes: ByteArray? = null,
+        initialStayAwake: Boolean = false,
+        onProgress: ((percent: Int, message: String) -> Unit)? = null
     ): Boolean {
         stop()
 
-        val core = runCatching { createCore(deviceKey, romPath, savPath) }.getOrNull()
+        val core = runCatching { createCore(deviceKey, romPath, savPath, onProgress) }.getOrNull()
         if (core == null) {
             val hint = when (deviceKey.lowercase()) {
                 "on_meets", "on", "meets", "gpbt03" -> "Verify the 8 MB Tamagotchi ON / Meets ROM dump."
@@ -124,6 +131,7 @@ class TamaColorSession {
         this.savPath = savPath
         this.callbacks = cb
         this.autoSyncClock.set(autoSync)
+        this.stayAwake.set(initialStayAwake)
         this.buttonMask.set(0)
         this.paused.set(false)
         this.activeCore.set(core)

@@ -137,12 +137,20 @@ class SPLB32Core internal constructor(
     private var eepromTxByte = 0
     private var eepromDirty = false
 
-    // CON_V3_IR peer linking state
+    // CON_V3_IR peer linking state (exact cycle-accurate port of peripherals/CON_V3_IR.py)
     @Volatile
     private var linkPeer: KotlinClassicCore? = null
     private var irPrevTxPin = 0
-    private var irTxBurstActive = false
-    private var irTxBurstHoldCycles = 0.0
+    private var irTxBurstCycles = 0.0
+    private var irTxSpaceCycles = 0.0
+    private var irTxByte = 0
+    private var irTxBitCount = 0
+    private var irRxStep = IR_RX_IDLE
+    private var irRxBurstCycles = 0.0
+    private var irRxSpaceCycles = 0.0
+    private var irRxByte = 0
+    private var irRxBitCount = 0
+    private val irRxQueue = java.util.concurrent.ConcurrentLinkedQueue<Int>()
 
     // Clock sync profile (V3 EU/US vs Uratama)
     private val isUratama: Boolean = detectUratama(gameId, facePath)
@@ -225,15 +233,27 @@ class SPLB32Core internal constructor(
         sndToggleState[1] = 1
         audioQueue.clear()
 
-        irPrevTxPin = 0
-        irTxBurstActive = false
-        irTxBurstHoldCycles = 0.0
+        resetIrState()
         cycleCarry = 0.0
 
         addrReset = readRomWordLsb(VADDR_RESET)
         addrIrq = readRomWordLsb(VADDR_IRQ)
         addrNmi = readRomWordLsb(VADDR_NMI)
         pc = addrReset
+    }
+
+    private fun resetIrState() {
+        irPrevTxPin = 0
+        irTxBurstCycles = 0.0
+        irTxSpaceCycles = 0.0
+        irTxByte = 0
+        irTxBitCount = 0
+        irRxStep = IR_RX_IDLE
+        irRxBurstCycles = 0.0
+        irRxSpaceCycles = 0.0
+        irRxByte = 0
+        irRxBitCount = 0
+        irRxQueue.clear()
     }
 
     // --- Sound (SPLB32sound) ---
@@ -429,41 +449,54 @@ class SPLB32Core internal constructor(
         }
     }
 
-    // --- CON_V3_IR Peer Link ---
+    // --- CON_V3_IR Peer Link (exact port of peripherals/CON_V3_IR.py) ---
 
     private fun handleIrTxPort(ir: IrConfig, mask: Int) {
         if (irPrevTxPin == mask) return
         irPrevTxPin = mask
         if ((mask and ir.transmitterMask) != 0) {
-            // 38 kHz IR LED pulse detected: extend carrier burst envelope
-            irTxBurstHoldCycles = IR_BURST_HOLD_CYCLES
-            if (!irTxBurstActive) {
-                irTxBurstActive = true
-                linkPeer?.onPeerIrPulse(true, totalCycles.toLong())
+            if (irTxSpaceCycles < IR_BURST_PULSE_THRESHOLD_CYCLES) {
+                irTxBurstCycles += irTxSpaceCycles
+            } else {
+                if (irTxBurstCycles < IR_BURST_END_CYCLES) {
+                    irTxByte = irTxByte ushr 1
+                    if (irTxSpaceCycles > IR_SPACE_BIT_THRESHOLD_CYCLES) {
+                        irTxByte = irTxByte or 0x80
+                    }
+                    irTxBitCount++
+                    if (irTxBitCount == 8) {
+                        linkPeer?.onPeerIrBytes(byteArrayOf((irTxByte and 0xFF).toByte()))
+                        irTxBitCount = 0
+                    }
+                } else {
+                    irTxBitCount = 0
+                }
+                irTxBurstCycles = 0.0
             }
+            irTxSpaceCycles = 0.0
         }
     }
 
     override fun setLinkPeer(peer: KotlinClassicCore?) {
         val old = linkPeer
         if (old !== peer) {
-            if (irTxBurstActive) {
-                irTxBurstActive = false
-                irTxBurstHoldCycles = 0.0
-                old?.onPeerIrPulse(false, totalCycles.toLong())
-            }
             linkPeer = peer
+            resetIrState()
             if (irConfig != null) {
-                // Idle IR receiver line is HIGH (1) when paired so AGC burst produces clean 1->0 edge
-                pinHandler(irConfig.receiverPort, irConfig.receiverMask, if (peer != null) 1 else 0)
+                pinHandler(irConfig.receiverPort, irConfig.receiverMask, 0)
             }
         }
     }
 
+    override fun onPeerIrBytes(data: ByteArray) {
+        if (irConfig == null || data.isEmpty()) return
+        for (b in data) {
+            irRxQueue.add(b.toInt() and 0xFF)
+        }
+    }
+
     override fun onPeerIrPulse(active: Boolean, cycleHint: Long) {
-        val ir = irConfig ?: return
-        // Active-low demodulated TSOP IR receiver: 0 during burst, 1 during space/idle
-        pinHandler(ir.receiverPort, ir.receiverMask, if (active) 0 else 1)
+        // Legacy pin-pulse fallback no longer used; packetized onPeerIrBytes handles CON_V3_IR cleanly.
     }
 
     // --- Memory & SFRs ---
@@ -739,12 +772,43 @@ class SPLB32Core internal constructor(
         t1khzCounter = t1kCnt
     }
 
-    private fun tickIrTxBurst(execCycles: Double) {
-        irTxBurstHoldCycles -= execCycles
-        if (irTxBurstHoldCycles <= 0.0) {
-            irTxBurstActive = false
-            irTxBurstHoldCycles = 0.0
-            linkPeer?.onPeerIrPulse(false, totalCycles.toLong())
+    private fun irClock(execCycles: Double) {
+        val ir = irConfig ?: return
+        irTxSpaceCycles += execCycles
+        if (irRxStep == IR_RX_IDLE) {
+            val next = irRxQueue.poll() ?: return
+            pinHandler(ir.receiverPort, ir.receiverMask, 0)
+            irRxByte = next
+            irRxBitCount = 0
+            irRxBurstCycles = -IR_BURST_AGC_CYCLES
+            irRxSpaceCycles = -IR_SPACE_AGC_CYCLES
+            irRxStep = IR_RX_TRANSMIT
+            return
+        }
+        irRxBurstCycles += execCycles
+        if (irRxBurstCycles >= 0.0) {
+            pinHandler(ir.receiverPort, ir.receiverMask, 1)
+            irRxSpaceCycles += execCycles
+            if (irRxStep == IR_RX_STOP) {
+                irRxStep = IR_RX_IDLE
+            } else if (irRxSpaceCycles >= 0.0) {
+                pinHandler(ir.receiverPort, ir.receiverMask, 0)
+                if (irRxBitCount == 8) {
+                    irRxBitCount = 0
+                    val next = irRxQueue.poll()
+                    if (next != null) {
+                        irRxByte = next
+                    } else {
+                        irRxBurstCycles = -IR_BURST_END_CYCLES
+                        irRxStep = IR_RX_STOP
+                        return
+                    }
+                }
+                irRxBurstCycles = -IR_BURST_BIT_CYCLES
+                irRxSpaceCycles = if ((irRxByte and 0x01) != 0) -IR_SPACE_BIT1_CYCLES else -IR_SPACE_BIT0_CYCLES
+                irRxByte = irRxByte ushr 1
+                irRxBitCount++
+            }
         }
     }
 
@@ -754,6 +818,7 @@ class SPLB32Core internal constructor(
         if (cycles <= 0L) return
         var remaining = cycles.toDouble() - cycleCarry
         val subDiv = subClockDiv
+        val hasIr = irConfig != null
 
         while (remaining > 0.0) {
             if (cpuEnbl != 0) {
@@ -780,8 +845,8 @@ class SPLB32Core internal constructor(
                     timersClock(execCycles)
                 }
 
-                if (irTxBurstActive) {
-                    tickIrTxBurst(execCycles)
+                if (hasIr) {
+                    irClock(execCycles)
                 }
 
                 if (ifFlag == 0 && (ireq and intCtrl) != 0) {
@@ -794,13 +859,15 @@ class SPLB32Core internal constructor(
                     totalCycles += subDiv
                     remaining -= subDiv
                     if (clk32768Enable != 0) timersClock(subDiv)
-                    if (irTxBurstActive) tickIrTxBurst(subDiv)
+                    if (hasIr) irClock(subDiv)
                 } else if (clk32768Enable != 0) {
                     val tctrl = timerCtrl
                     var nextDue = t1khzCounter
                     if ((tctrl and 0x60) != 0 && tm0Counter < nextDue) nextDue = tm0Counter
                     if ((tctrl and 0x03) != 0 && tm1Counter < nextDue) nextDue = tm1Counter
-                    if (irTxBurstActive && irTxBurstHoldCycles < nextDue) nextDue = irTxBurstHoldCycles
+                    if (hasIr && (irRxStep != IR_RX_IDLE || !irRxQueue.isEmpty())) {
+                        nextDue = subDiv
+                    }
 
                     var step = subDiv
                     if (nextDue > subDiv * 2.0 && remaining > subDiv * 2.0) {
@@ -811,7 +878,7 @@ class SPLB32Core internal constructor(
                     totalCycles += step
                     remaining -= step
                     timersClock(step)
-                    if (irTxBurstActive) tickIrTxBurst(step)
+                    if (hasIr) irClock(step)
                     if ((wakeupCtrl and wakeupReq) != 0) {
                         cpuEnbl = 1
                         cpuDiv = SFR_CPU_CTRL_DEFAULT
@@ -819,7 +886,7 @@ class SPLB32Core internal constructor(
                 } else {
                     totalCycles += subDiv
                     remaining -= subDiv
-                    if (irTxBurstActive) tickIrTxBurst(subDiv)
+                    if (hasIr) irClock(subDiv)
                 }
             }
         }
@@ -1511,7 +1578,7 @@ class SPLB32Core internal constructor(
             portInput1.fill(0)
             matrixInput.clearPressed()
             if (irConfig != null) {
-                pinHandler(irConfig.receiverPort, irConfig.receiverMask, if (linkPeer != null) 1 else 0)
+                pinHandler(irConfig.receiverPort, irConfig.receiverMask, 0)
             }
 
             audioCh0Ctrl = nCh0Ctrl; audioCh0Data = nCh0Data
@@ -1541,8 +1608,7 @@ class SPLB32Core internal constructor(
                 flushEepromToDisk()
             }
 
-            irTxBurstActive = false
-            irTxBurstHoldCycles = 0.0
+            resetIrState()
             cycleCarry = 0.0
             audioQueue.clear()
             true
@@ -1622,8 +1688,18 @@ class SPLB32Core internal constructor(
         private const val EE_WRITE_DATA = 3
         private const val EE_READ_DATA = 4
 
-        // CON_V3_IR burst hold (~2x 104-cycle 38kHz period, far shorter than 3088-cycle bit0 space)
-        private const val IR_BURST_HOLD_CYCLES = 220.0
+        // CON_V3_IR exact timing constants from peripherals/CON_V3_IR.py (4.096 MHz SPLB32)
+        private const val IR_RX_IDLE = 0
+        private const val IR_RX_TRANSMIT = 1
+        private const val IR_RX_STOP = 2
+        private const val IR_BURST_AGC_CYCLES = 38232.0
+        private const val IR_SPACE_AGC_CYCLES = 9908.0
+        private const val IR_BURST_BIT_CYCLES = 1768.0
+        private const val IR_SPACE_BIT0_CYCLES = 3088.0
+        private const val IR_SPACE_BIT1_CYCLES = 5508.0
+        private const val IR_BURST_END_CYCLES = 4680.0
+        private const val IR_BURST_PULSE_THRESHOLD_CYCLES = 109.0
+        private const val IR_SPACE_BIT_THRESHOLD_CYCLES = 4298.0
 
         internal const val PORT_PA = 0
         internal const val PORT_PB = 1

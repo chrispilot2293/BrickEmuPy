@@ -369,11 +369,12 @@ class EmulatorBridge(private val context: Context) {
 
                     nextFrameNs += frameNs
                     val sleepNs = nextFrameNs - System.nanoTime()
+                    val maxSleepMs = (frameNs / 1_000_000L) + 4L
                     if (sleepNs > 800_000L) {
                         val ms = sleepNs / 1_000_000L
                         val remNs = (sleepNs % 1_000_000L).toInt()
-                        runCatching { Thread.sleep(ms.coerceAtMost(25L), remNs) }
-                    } else if (sleepNs < -120_000_000L) {
+                        runCatching { Thread.sleep(ms.coerceAtMost(maxSleepMs), remNs) }
+                    } else if (sleepNs < -(frameNs * 4L)) {
                         nextFrameNs = System.nanoTime()
                     }
                 }

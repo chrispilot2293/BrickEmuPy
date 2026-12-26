@@ -9,16 +9,15 @@
   <img src="docs/screenshots/wearos-clock-sync.png" width="215" alt="Device Clock Sync and Wear OS Watch Companion settings" />
 </p>
 
-## What This Android Fork Adds (v3.0.0)
+## What This Android Fork Adds (v3.1.0)
 
-- **100% Pure-Kotlin (ART) Emulation Cores**: Ported **E0C6200** (all vintage Tamagotchis + Digimon V1–V4), **SPLB32** (Connection V3 & Uratama), **HT943/HT4BIT/HTG12N0** (E23 96-in-1, Keychain 55-in-1, Brick Games), **S1C33** (all 8 Color Series Tamagotchis), **GPBT03 ARM926** (**Tamagotchi ON / Meets**), and **Sonix Cortex-M3** (**Tamagotchi Paradise** with rotary zoom dial & 44.1 kHz PCM audio) directly to Kotlin ART — zero Python GIL or C++ JNI overhead on both Phone and Wear OS! *(Python fallback retained for remaining obscure legacy brick-game MCUs.)*
-- **Tamagotchi ON / Meets & Tamagotchi Paradise Support**: Full color emulation of **Tamagotchi ON / Meets** (Fairy, Magic, Wonder Garden, Pastel, Sanrio, Sweets, Fantasy) and **Tamagotchi Paradise** (Land, Water, Sky, Earth, Jade Forest + interactive side rotary zoom dial and live PCM synthesis).
-- **Dual-Device Concurrent Emulation & Virtual Linking**: Run two emulated handhelds side-by-side right in the Play tab with live peer-to-peer **IR** (Connection V3 / Uratama / iD / iD L / P's / Plus Color), **NFC** (4U / 4U+), **UART** (Paradise), and **2-Pin** (Digimon) virtual linking.
-- **Tamagotchi P's Virtual Deco Pierce (VDP)**: Attach `.vdp`, JPEG-wrapped TAMAGO DLC, or raw 256 KiB physical Deco Pierce SPI flash dumps directly from the Play tab header and eject anytime with clean NOR flash restoration.
-- **76 Built-In Custom Device Shells + Custom SVG Import**: Switch shells live from the **Play tab's upper menu** (right alongside Watch Sync & Clock Sync) without resetting your pet, or import your own `.svg` shells.
-- **Library Tab ROM File Switcher**: Swap or replace the attached `.bin` ROM file for any device directly from its Library card.
-- **E23 Plus Mark II 96-in-1 UI Overhaul & Wear OS Anti-Ghosting Fix**: Tightened the E23 LCD alignment, disabled drop shadow by default, removed excess dead grey space between the display and buttons, renamed *Tamagotchi Connection V3*, and eliminated normal-display pixel ghosting on Wear OS mirror mode.
-- **Per-Device LCD Pixel Colors, Collapsible FAB UI & Screen-Off Alerts**: Per-device LCD pixel/reflector styling, collapsible Play UI FABs, top-anchored status toasts, screen-off foreground keep-alive, and hardware-accurate Attention Call notifications on Phone & Wear OS.
+- **100% Pure-Kotlin (ART) Emulation Cores**: Ported **E0C6200** (all vintage Tamagotchis + Digimon V1–V4), **SPLB32** (Connection V3 & Uratama with cycle-accurate 38 kHz `CON_V3_IR` linking), **HT943/HT4BIT/HTG12N0** (E23 96-in-1, Keychain 55-in-1, Brick Games), **S1C33** (all 8 Color Series Tamagotchis with exact `emuSecs` pacing and crisp 44.1 kHz PCM piezo audio), **GPBT03 ARM926** (**Tamagotchi ON / Meets** with band-limited 44.1 kHz PCM synthesis), and **Sonix Cortex-M3** (**Tamagotchi Paradise** with automatic multi-threaded 32-bit `device_key` recovery & caching, rotary zoom dial, and 44.1 kHz PCM audio) directly to Kotlin ART — zero Python GIL or C++ JNI overhead on both Phone and Wear OS!
+- **Multi-Session Support & Model Variant Dropdowns**: Every Tamagotchi model in the Library expands into its editions & Japanese/English variants (**Plus Color** with merged Hexagontchi JP/EN, **iD** with merged Lovely/Melody JP/EN, **iD L** with 15th Anniversary, **ON / Meets** Magic/Fairy/Fantasy/Pastel/Sanrio/Sweets JP & EN + Wonder Garden EN, **Paradise** Land/Water/Sky/Jade Forest/Tropical/Glacier/Neon Planets) plus a **`+ Start New Tama`** button to create independent co-current sessions with isolated saves, shells, and LCD colors.
+- **Standalone Wear OS Color & Classic Support**: Run **S1C33**, **ON / Meets (`GPBT03`)**, **Paradise (`SONIX_CM3`)**, Vintage, and Connection models natively on Wear OS in **Standalone** mode (with automatic ROM, save, and cached Paradise key sync from phone) or switch seamlessly between **Live Phone Mirror** and **Standalone**, with accurate 1.0x speed.
+- **Keep Color Tama Display Awake**: Optional setting in Controls to keep S1C33 Color, ON / Meets, and Paradise displays illuminated so they don't go black after inactivity.
+- **Dual-Device Concurrent Emulation & Virtual Linking**: Run two emulated handhelds side-by-side right in the Play tab with live peer-to-peer **IR** (Connection V3 / Uratama / iD / iD L / P's / Plus Color), **NFC** (4U / 4U+), **UART** (Paradise), and **2-Pin** (Digimon) virtual linking. The Link icon is automatically hidden on non-linking vintage models.
+- **Tamagotchi P's Virtual Deco Pierce (VDP)**: Attach single or multi-file `.png`, `.jpg`, `.vdp`, `.bin`, or `.zip` Deco Pierce files directly from the Play tab header and eject anytime with clean NOR flash restoration.
+- **76 Built-In Custom Device Shells + Custom SVG Import**: Switch shells live from the **Play tab's upper menu** (right alongside Watch Sync & Clock Sync) without resetting your pet, with updated default shells across P1, P2, Angel, V3, Uratama, Plus Color, iD, iD Melody, iD L, iD L 15th Anniversary, P's, 4U, and 4U+.
 - **Real-Time Home Screen Widgets & Integrated Wear OS Companion + Watch Face**: Live 44.1 kHz widget audio, Frameless SVG & Framed widget modes, built-in **3-step Wireless ADB Direct Installer**, Bluetooth/Wi-Fi/Cloud Live Mirror, Circular Arc Edge Icons, Swipe & Shell-Tap controls, and the **Emugotchi Live** WFF Watch Face.
 
 ---
@@ -27,7 +26,7 @@
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[Emugotchi-Android-v3.0.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.0.0-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
+   - **[Emugotchi-Android-v3.1.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.1.0-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
    - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
@@ -40,9 +39,9 @@ Because Emugotchi is distributed directly as an APK rather than through Google P
    - Connect your watch and phone to the same Wi-Fi network.
    - On your watch, unlock **Developer options** (*Settings → About watch → Software info → tap Build number 7 times*), then enable **ADB debugging** and **Wireless debugging**.
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch both the **Emugotchi** Wear OS app and **Emugotchi Live** Watch Face directly on your watch.
-3. By default, the watch launches in **Live Phone Mirror** mode, or you can switch to **Standalone Watch** mode in the watch menu to play synced ROMs offline from local watch storage.
+3. By default, the watch launches in **Live Phone Mirror** mode, or you can switch to **Standalone Watch** mode in the watch menu to play synced Classic & Color ROMs offline from local watch storage.
 
-*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.0.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.0.0-signed.apk)** and **[Emugotchi-WatchFace-v3.0.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.0.0-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.1.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.1.0-signed.apk)** and **[Emugotchi-WatchFace-v3.1.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.1.0-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.

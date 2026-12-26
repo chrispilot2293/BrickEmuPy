@@ -112,6 +112,11 @@ class CapybaraColorCore private constructor(
     ): ByteArray {
         applyInputs(btnMask)
         drainPendingPeerRx()
+        if (stayAwake && (periph.pmu.deepSleepActive || periph.snsys.powerDownActive())) {
+            periph.snsys.declencherReveil()
+            periph.pmu.deepSleepActive = false
+            periph.snsys.powerDownRequested = false
+        }
 
         if (isRunning) {
             val mult = rtcMult.coerceIn(1, 8)
@@ -673,16 +678,25 @@ class CapybaraColorCore private constructor(
         )
         private val MY_LAB_EXCLUDE = "PXMLABP1".toByteArray(Charsets.US_ASCII)
 
-        fun create(romPath: String, savPath: String): CapybaraColorCore? =
-            create(romPath, savPath, null)
+        fun create(
+            romPath: String,
+            savPath: String,
+            onProgress: ((percent: Int, message: String) -> Unit)? = null
+        ): CapybaraColorCore? =
+            create(romPath, savPath, null, onProgress)
 
-        fun create(romPath: String, savPath: String, deviceKey: Int?): CapybaraColorCore? {
+        fun create(
+            romPath: String,
+            savPath: String,
+            deviceKey: Int?,
+            onProgress: ((percent: Int, message: String) -> Unit)? = null
+        ): CapybaraColorCore? {
             val romFile = File(romPath)
             if (!romFile.isFile || romFile.length() < 8L) return null
             val romBytes = runCatching { romFile.readBytes() }.getOrNull() ?: return null
 
             val bus = MemoryBus()
-            val report = FirmwareLoader.loadFlashBytes(bus, romBytes, romPath, deviceKey)
+            val report = FirmwareLoader.loadFlashBytes(bus, romBytes, romPath, deviceKey, onProgress)
             if (!report.bootable) return null
 
             val isMyLab = SonixLoadTable.startsWith(bus.flash.data, 0x11000, MY_LAB_DRIVER) &&

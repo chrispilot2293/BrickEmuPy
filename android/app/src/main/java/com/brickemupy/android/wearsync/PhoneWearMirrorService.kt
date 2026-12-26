@@ -245,6 +245,7 @@ class PhoneWearMirrorService : Service() {
                         savPath = savPath,
                         initialStateBytes = savedState,
                         autoSync = prefs.autoSyncClock,
+                        initialStayAwake = prefs.keepColorDisplayAwake,
                         cb = object : TamaColorCallbacks {
                             override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
                                 PhoneWearMirrorHub.notifyColorFrameForObservers(entry.id, pixelsArgb, width, height)

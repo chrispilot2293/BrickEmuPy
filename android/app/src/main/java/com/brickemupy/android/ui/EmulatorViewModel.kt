@@ -11,6 +11,7 @@ import android.view.KeyEvent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.brickemupy.android.data.AppPreferencesState
+import com.brickemupy.android.data.CustomTamaSession
 import com.brickemupy.android.data.DeviceShellOption
 import com.brickemupy.android.data.GameRepository
 import com.brickemupy.android.data.MissingRomException
@@ -51,6 +52,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.lang.ref.WeakReference
+import java.util.UUID
 
 enum class AppDestination(val label: String) {
     PLAY("Play"),
@@ -70,6 +72,7 @@ data class EmulatorUiState(
     val activeGame: BrickGameEntry? = null,
     val activeScene: BrickSvgScene? = null,
     val isLoadingGame: Boolean = true,
+    val loadingStatusText: String = "Powering up handheld…",
     val isPaused: Boolean = false,
     val isStopped: Boolean = false,
     val errorMessage: String? = null,
@@ -360,6 +363,11 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         destination = AppDestination.PLAY,
                         isLoadingGame = true,
+                        loadingStatusText = if (entry.isParadiseTama) {
+                            "Loading ${entry.displayName}…"
+                        } else {
+                            "Powering up ${entry.displayName}…"
+                        },
                         isPaused = false,
                         isStopped = false,
                         errorMessage = null,
@@ -393,12 +401,15 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 try {
                     val prepared = repository.prepareSession(entry, prefs)
                     val savedState = withContext(Dispatchers.IO) { repository.loadStateBytes(entry.id) }
-                    val shells = repository.listShellOptionsForGame(entry.id)
+                    val shells = repository.listShellOptionsForGame(entry)
                     val activeShellSpec = prefs.deviceShellOverrides[entry.id] ?: ""
-                    val vdpFilePath = if (entry.isPsTama) prefs.deviceVdpPaths[entry.id] else null
-                    val vdpFile = vdpFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                    val vdpBytes = vdpFile?.let { withContext(Dispatchers.IO) { runCatching { it.readBytes() }.getOrNull() } }
-                    val activeVdpName = vdpFile?.name?.substringAfter('_', vdpFile.name)
+                    val vdpFiles = if (entry.isPsTama) {
+                        prefs.vdpPathsFor(entry.id).map { File(it) }.filter { it.exists() && it.length() > 0L }
+                    } else emptyList()
+                    val vdpByteList = vdpFiles.mapNotNull { f ->
+                        withContext(Dispatchers.IO) { runCatching { f.readBytes() }.getOrNull() }
+                    }
+                    val activeVdpName = formatVdpSummary(vdpFiles)
 
                     attentionDetector.resetForSession(
                         prepared.svgScene,
@@ -412,7 +423,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             availableShells = shells,
                             activeShellSpec = activeShellSpec,
                             activeVdpName = activeVdpName,
-                            isLoadingGame = false,
+                            isLoadingGame = entry.isParadiseTama, // keep spinner visible during Paradise key search
                             isPaused = false,
                             isStopped = false,
                             errorMessage = null,
@@ -435,10 +446,23 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                 initialStateBytes = savedState,
                                 autoSync = prefs.autoSyncClock,
                                 cb = createColorCallbacks(entry.id),
-                                initialVdpBytes = vdpBytes
+                                initialVdpBytes = vdpByteList.firstOrNull(),
+                                initialStayAwake = prefs.keepColorDisplayAwake,
+                                onProgress = { pct, msg ->
+                                    _uiState.update { st ->
+                                        st.copy(
+                                            isLoadingGame = true,
+                                            loadingStatusText = if (pct in 1..99) "$msg ($pct%)" else msg
+                                        )
+                                    }
+                                }
                             )
                             isColorSessionActive = started
                             if (started) {
+                                // Attach any additional multi-part VDP files cumulatively
+                                for (idx in 1 until vdpByteList.size) {
+                                    colorSession.attachVdp(vdpByteList[idx])
+                                }
                                 colorSession.setSpeed(prefs.emulationSpeed)
                             }
                             started // All Color Tamagotchis (S1C33, ON/Meets, Paradise) have hardware RTC!
@@ -454,7 +478,13 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             supported
                         }
                     }
-                    _uiState.update { it.copy(clockSyncSupported = clockSupported) }
+                    _uiState.update {
+                        it.copy(
+                            clockSyncSupported = clockSupported,
+                            isLoadingGame = false,
+                            loadingStatusText = "Powering up handheld…"
+                        )
+                    }
 
                     // If a Wear OS watch is actively mirroring or Watch Face is subscribed, push the newly selected handheld live!
                     if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
@@ -553,10 +583,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
 
         override fun onAudioBatch(packedEvents: ByteArray) {
+            // Color cores (S1C33, Nijiiro ON/Meets, Paradise) play crisp 44.1 kHz PCM locally via onPcmAudio;
+            // compact event packets are kept for low-bandwidth Wear OS live mirror speaker routing.
             if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
                 PhoneWearMirrorHub.broadcastAudio(appContext, packedEvents)
-            } else {
-                audioEngine.submitBatch(packedEvents)
             }
         }
 
@@ -1046,6 +1076,12 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setKeepColorDisplayAwake(enabled: Boolean) {
+        colorSession.setStayAwake(enabled)
+        peerColorSession.setStayAwake(enabled)
+        viewModelScope.launch { settingsStore.setKeepColorDisplayAwake(enabled) }
+    }
+
     fun setAttentionCallNotifications(enabled: Boolean) {
         attentionDetector.setEnabled(enabled)
         viewModelScope.launch { settingsStore.setAttentionCallNotifications(enabled) }
@@ -1205,7 +1241,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun refreshShellOptionsForActiveGame() {
         val active = _uiState.value.activeGame ?: return
         viewModelScope.launch {
-            val shells = repository.listShellOptionsForGame(active.id)
+            val shells = repository.listShellOptionsForGame(active)
             val currentSpec = _uiState.value.prefs.deviceShellOverrides[active.id] ?: ""
             _uiState.update {
                 it.copy(
@@ -1222,7 +1258,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             settingsStore.setDeviceShellOverride(active.id, spec.ifBlank { null })
             val updatedPrefs = settingsStore.stateFlow.first()
             val newScene = repository.reloadShellScene(active, updatedPrefs)
-            val shells = repository.listShellOptionsForGame(active.id)
+            val shells = repository.listShellOptionsForGame(active)
             val label = shells.firstOrNull { it.spec == spec }?.name ?: "Default Shell"
             _uiState.update {
                 it.copy(
@@ -1250,30 +1286,60 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // --- Tamagotchi P's Virtual Deco Pierce (VDP) ---
+    // --- Tamagotchi P's Virtual Deco Pierce (VDP: .png / .jpg / .bin / .vdp / .zip) ---
+    private fun formatVdpSummary(files: List<File>): String? {
+        if (files.isEmpty()) return null
+        val names = files.map { it.name.substringAfter('_', it.name) }
+        return if (names.size == 1) names.first()
+        else "${names.size} files (${names.take(2).joinToString(", ")}${if (names.size > 2) "…" else ""})"
+    }
+
     fun onAttachVdpForActiveGame(uri: Uri) {
+        onAttachVdpFilesForActiveGame(listOf(uri))
+    }
+
+    fun onAttachVdpFilesForActiveGame(uris: List<Uri>) {
         val active = _uiState.value.activeGame ?: return
         if (!active.isPsTama) {
             _uiState.update { it.copy(statusMessage = "Virtual Deco Pierce is only supported on Tamagotchi P's") }
             return
         }
+        if (uris.isEmpty()) return
         viewModelScope.launch {
             try {
-                val path = repository.importVdpFileForGame(active.id, uri)
-                val bytes = withContext(Dispatchers.IO) { File(path).readBytes() }
-                val attached = withContext(Dispatchers.IO) { colorSession.attachVdp(bytes) }
-                if (attached) {
-                    settingsStore.setDeviceVdpPath(active.id, path)
-                    val displayName = File(path).name.substringAfter('_', File(path).name)
+                val attachedPaths = mutableListOf<String>()
+                var attachedCount = 0
+                for (uri in uris) {
+                    val path = repository.importVdpFileForGame(active.id, uri)
+                    val bytes = withContext(Dispatchers.IO) { File(path).readBytes() }
+                    val ok = withContext(Dispatchers.IO) { colorSession.attachVdp(bytes) }
+                    if (ok) {
+                        attachedPaths.add(path)
+                        attachedCount++
+                    } else {
+                        withContext(Dispatchers.IO) { runCatching { File(path).delete() } }
+                    }
+                }
+                if (attachedCount > 0) {
+                    settingsStore.addDeviceVdpPaths(active.id, attachedPaths)
+                    val refreshedPrefs = settingsStore.stateFlow.first()
+                    val allFiles = refreshedPrefs.vdpPathsFor(active.id)
+                        .map { File(it) }
+                        .filter { it.exists() && it.length() > 0L }
+                    val summary = formatVdpSummary(allFiles)
                     _uiState.update {
                         it.copy(
-                            activeVdpName = displayName,
-                            statusMessage = "Attached Virtual Deco Pierce: $displayName"
+                            activeVdpName = summary,
+                            statusMessage = if (attachedCount == 1) {
+                                "Attached Virtual Deco Pierce: ${attachedPaths.first().substringAfterLast('/').substringAfter('_')}"
+                            } else {
+                                "Attached $attachedCount Virtual Deco Pierce files"
+                            }
                         )
                     }
                 } else {
                     _uiState.update {
-                        it.copy(errorMessage = "Unrecognized VDP / Deco Pierce file format")
+                        it.copy(errorMessage = "No valid Tamagotchi P's VDP payload found in selected file(s). Select P's VDP .png / .jpg / .bin / .vdp / .zip files containing TAMAGO data.")
                     }
                 }
             } catch (e: Exception) {
@@ -1285,12 +1351,79 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun ejectVdpForActiveGame() {
         val active = _uiState.value.activeGame ?: return
         viewModelScope.launch {
-            settingsStore.setDeviceVdpPath(active.id, null)
+            settingsStore.setDeviceVdpPaths(active.id, emptyList())
             withContext(Dispatchers.IO) { colorSession.attachVdp(null) }
             _uiState.update {
                 it.copy(
                     activeVdpName = null,
                     statusMessage = "Ejected Virtual Deco Pierce"
+                )
+            }
+        }
+    }
+
+    // --- Multi-Session Support ("Start New Tama") ---
+    fun startNewTamaSession(baseEntry: BrickGameEntry, customLabel: String? = null) {
+        viewModelScope.launch {
+            val prefs = _uiState.value.prefs
+            val groupId = baseEntry.modelGroupId
+            val existingInGroup = prefs.customSessions.count { it.modelGroupId == groupId }
+            val variantPrefix = baseEntry.variantLabel?.takeIf { it.isNotBlank() }?.let { "$it • " } ?: ""
+            val label = customLabel?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "${variantPrefix}Tama #${existingInGroup + 2}"
+            val sessionId = "${baseEntry.baseEntryId}__sess_${UUID.randomUUID().toString().take(8)}"
+            val newSession = CustomTamaSession(
+                sessionId = sessionId,
+                baseEntryId = baseEntry.baseEntryId,
+                modelGroupId = groupId,
+                label = label,
+                variantKey = baseEntry.variantLabel ?: "",
+                colorDeviceKey = baseEntry.colorDeviceKeyOverride,
+                defaultShellAsset = baseEntry.defaultShellAssetOverride
+            )
+            // If the parent variant already had a user ROM override, copy that pointer so the new session is immediately playable!
+            val inheritedRom = prefs.romOverrides[baseEntry.id]
+                ?: baseEntry.parentRomFallbackId?.let { prefs.romOverrides[it] }
+                ?: prefs.romOverrides[baseEntry.baseEntryId]
+            settingsStore.addCustomSession(newSession)
+            if (!inheritedRom.isNullOrBlank() && File(inheritedRom).exists()) {
+                settingsStore.setRomOverride(sessionId, inheritedRom)
+            }
+            val refreshedPrefs = settingsStore.stateFlow.first()
+            val catalog = repository.loadCatalog(refreshedPrefs)
+            val createdEntry = catalog.firstOrNull { it.id == sessionId }
+            _uiState.update {
+                it.copy(
+                    catalog = catalog,
+                    statusMessage = "Created new session: ${createdEntry?.displayName ?: label}"
+                )
+            }
+            if (createdEntry != null && createdEntry.isPlayable) {
+                loadGame(createdEntry)
+            }
+        }
+    }
+
+    fun deleteCustomTamaSession(sessionId: String) {
+        viewModelScope.launch {
+            val wasActive = _uiState.value.activeGame?.id == sessionId
+            if (wasActive) {
+                stopEmulation()
+            }
+            withContext(Dispatchers.IO) {
+                repository.deleteStateBytes(sessionId)
+                repository.deleteColorSaveFile(sessionId)
+            }
+            settingsStore.removeCustomSession(sessionId)
+            settingsStore.clearRomOverride(sessionId)
+            settingsStore.setDeviceShellOverride(sessionId, null)
+            settingsStore.setDeviceVdpPaths(sessionId, emptyList())
+            val refreshedPrefs = settingsStore.stateFlow.first()
+            val catalog = repository.loadCatalog(refreshedPrefs)
+            _uiState.update {
+                it.copy(
+                    catalog = catalog,
+                    statusMessage = "Removed Tama session"
                 )
             }
         }
@@ -1331,6 +1464,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                 savPath = peerColorSavePath ?: "",
                                 initialStateBytes = peerSavedState,
                                 autoSync = prefs.autoSyncClock,
+                                initialStayAwake = prefs.keepColorDisplayAwake,
                                 cb = createPeerColorCallbacks()
                             )
                             isPeerColorSessionActive = ok

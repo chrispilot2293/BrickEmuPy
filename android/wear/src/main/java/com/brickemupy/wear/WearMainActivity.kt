@@ -67,6 +67,8 @@ import androidx.wear.compose.material3.Text
 import com.brickemupy.android.emulation.AudioEngine
 import com.brickemupy.android.emulation.EmulatorBridge
 import com.brickemupy.android.emulation.EmulatorCallbacks
+import com.brickemupy.android.emulation.TamaColorCallbacks
+import com.brickemupy.android.emulation.TamaColorSession
 import com.brickemupy.android.model.ControlDefaults
 import com.brickemupy.android.model.GlobalControlSettings
 import com.brickemupy.android.renderer.BrickHandheldView
@@ -90,13 +92,13 @@ import kotlin.math.hypot
 /**
  * Wear OS Companion Activity supporting TWO seamless modes + Swipe/Multi-Finger Controls + Inverted AMOLED AOD:
  *  1. Real-Time Live Phone Mirror (default when paired phone is connected):
- *     - Phone runs the emulator at 100% full speed (including 4.00 MHz SPLB32 Uratama / V3!)
- *     - Streams tiny 256–512 byte raw VRAM frames + compressed Watch Speaker audio over MessageClient
- *     - Watch renders razor-sharp native vector SVG LCD locally (0% watch Python CPU!)
+ *     - Phone runs the emulator at 100% full speed (including SPLB32, S1C33, ON/Meets, Paradise!)
+ *     - Streams tiny 256–512 byte raw VRAM frames (or RGB Color frames) + Watch Speaker audio
+ *     - Watch renders razor-sharp native vector SVG LCD locally (0% watch CPU!)
  *     - Swipe Right = A, Single Tap = B, Swipe Left = C, 2-Finger Tap = A+C, 2-Finger Double Tap = A+B
  *     - Angel / Umino / Morino Shell-Tap Sensor: Double Finger+Thumb Pinch Gesture, Fast Center Display Taps, or Mic Audio!
  *  2. Standalone Local Watch Mode (when away from phone or toggled in menu):
- *     - Runs directly from local watch internal storage with optimized rendering + state sync.
+ *     - Runs directly from local watch internal storage in pure Kotlin ART (supports Vintage, Connection, AND Color Tamagotchis!).
  *  3. Always-On Display (AOD) Ambient Mode:
  *     - Automatically renders pure #000000 AMOLED black with inverted active pixels (Pure White or selected color).
  */
@@ -111,6 +113,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     private lateinit var store: WearSyncedStore
     private lateinit var bridge: EmulatorBridge
+    private val colorSession = TamaColorSession()
     private lateinit var audioEngine: AudioEngine
     private lateinit var networkClient: WatchNetworkMirrorClient
     private lateinit var shellTapDetector: WatchShellTapDetector
@@ -118,6 +121,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     private var viewRef: WeakReference<BrickHandheldView>? = null
     private var currentItem: WearGameItem? = null
+    @Volatile
+    private var isLocalColorActive: Boolean = false
     @Volatile
     private var latestVram: ByteArray? = null
     @Volatile
@@ -143,7 +148,33 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private var ambientTick by mutableIntStateOf(0)
     private var ambientVramTick by mutableIntStateOf(0)
     private var micPermissionTick by mutableIntStateOf(0)
+    private var colorFrameTick by mutableIntStateOf(0)
     private var colorBitmapState by mutableStateOf<android.graphics.Bitmap?>(null)
+
+    private fun pressLocal(id: String) {
+        if (isLocalColorActive) colorSession.pressButton(id) else bridge.pressButton(id)
+    }
+
+    private fun releaseLocal(id: String) {
+        if (isLocalColorActive) colorSession.releaseButton(id) else bridge.releaseButton(id)
+    }
+
+    private fun pauseLocal() {
+        if (isLocalColorActive) colorSession.pause() else bridge.pause()
+    }
+
+    private fun resumeLocal() {
+        if (isLocalColorActive) colorSession.resume() else bridge.resume()
+    }
+
+    private fun exportLocalState(): ByteArray? =
+        if (isLocalColorActive) colorSession.exportStateBytes() else bridge.exportStateBytes()
+
+    private fun stopLocalEngines() {
+        colorSession.stop()
+        bridge.stopSession()
+        isLocalColorActive = false
+    }
 
     private val colorPixelPaint = android.graphics.Paint().apply {
         isFilterBitmap = false
@@ -211,7 +242,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 if (isLiveMirrorActive) {
                     stopPhoneMirrorSessionAsync()
                 } else {
-                    bridge.pause()
+                    pauseLocal()
                 }
             }
             val vram = aodStableVram ?: latestVram
@@ -241,7 +272,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     ioScope.launch { startPhoneMirrorSession() }
                 }
             } else {
-                bridge.resume()
+                resumeLocal()
             }
         }
     }
@@ -338,6 +369,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         }.getOrNull() ?: return
         runOnUiThread {
             colorBitmapState = decoded
+            colorFrameTick++
         }
     }
 
@@ -585,14 +617,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             scope.launch {
                 loading = true
                 showMenu = false
-                val effectiveMirror = if (item.core.equals("S1C33", ignoreCase = true)) true else useLiveMirror
 
-                // Stop any previous local Python session cleanly (kill old ROM completely!)
+                // Stop any previous local engine cleanly (kill old ROM completely!)
                 currentItem?.let { prev ->
                     if (!isLiveMirrorActive) {
                         withContext(Dispatchers.IO) {
-                            bridge.exportStateBytes()?.let { store.saveLocalState(prev, it) }
-                            bridge.stopSession()
+                            exportLocalState()?.let { store.saveLocalState(prev, it) }
+                            stopLocalEngines()
                             audioEngine.reset()
                         }
                     }
@@ -608,26 +639,38 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 store.activeGameId = item.id
                 WearSceneCache.invalidate(item.id)
                 colorBitmapState = null
+                colorFrameTick++
                 aodStableVram = null
                 aodBlankSinceMs = 0L
                 attentionDetector.resetForSession(
                     prepared.svgScene,
-                    hasDedicatedAttentionIcon = !item.core.equals("S1C33", ignoreCase = true)
+                    hasDedicatedAttentionIcon = !item.isColorTama
                 )
                 activePrepared = prepared
                 loading = false
 
-                // Pre-fill cached VRAM immediately so display is never blank while connecting
-                (WearLiveVramCache.get(item.id) ?: store.loadLastVram(item.id))?.let { cached ->
-                    latestVram = cached
-                    updateAodStableVram(cached, SystemClock.uptimeMillis())
-                    viewRef?.get()?.updateVram(cached, instant = true)
+                // Pre-fill cached frame immediately so display is never blank while connecting
+                if (item.isColorTama) {
+                    WearLiveColorCache.get(item.id)?.let { cachedBytes ->
+                        runCatching {
+                            android.graphics.BitmapFactory.decodeByteArray(cachedBytes, 0, cachedBytes.size)
+                        }.getOrNull()?.let { bmp ->
+                            colorBitmapState = bmp
+                            colorFrameTick++
+                        }
+                    }
+                } else {
+                    (WearLiveVramCache.get(item.id) ?: store.loadLastVram(item.id))?.let { cached ->
+                        latestVram = cached
+                        updateAodStableVram(cached, SystemClock.uptimeMillis())
+                        viewRef?.get()?.updateVram(cached, instant = true)
+                    }
                 }
 
-                if (effectiveMirror) {
-                    // Phone-powered Real-Time Mirror: 0% watch Python CPU, full 4 MHz SPLB32 & S1C33 speed!
+                if (useLiveMirror) {
+                    // Phone-powered Real-Time Mirror: 0% watch CPU!
                     withContext(Dispatchers.IO) {
-                        bridge.stopSession()
+                        stopLocalEngines()
                         audioEngine.reset()
                     }
                     isLiveMirrorActive = true
@@ -638,21 +681,28 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             WatchTransportMode.CLOUD_SYNC -> statusBanner = "Connected via Wi-Fi / Mobile Cloud"
                             else -> {}
                         }
-                    } else if (!item.core.equals("S1C33", ignoreCase = true)) {
-                        // Phone unreachable on BT, Wi-Fi, and Cloud -> fall back seamlessly to Standalone Local Watch Mode!
+                    } else if (!item.isColorTama || prepared.hasLocalRom) {
+                        // Phone unreachable -> fall back seamlessly to Standalone Local Watch Mode!
                         isLiveMirrorActive = false
                         liveMirror = false
                         store.liveMirrorMode = false
                         statusBanner = "Phone offline — Standalone (no state sync)"
                         startLocalEmulation(prepared) { msg -> statusBanner = msg }
                     } else {
-                        statusBanner = "Color Tama requires phone connection"
+                        isLiveMirrorActive = false
+                        liveMirror = false
+                        store.liveMirrorMode = false
+                        statusBanner = "Sync ${item.displayName} from Phone once to play standalone"
                     }
                 } else {
                     // Standalone local mode: state syncing with phone is completely disabled!
                     isLiveMirrorActive = false
                     stopPhoneMirrorSessionAsync()
-                    startLocalEmulation(prepared) { msg -> statusBanner = msg }
+                    if (item.isColorTama && !prepared.hasLocalRom) {
+                        statusBanner = "Sync ${item.displayName} from Phone once to play standalone"
+                    } else {
+                        startLocalEmulation(prepared) { msg -> statusBanner = msg }
+                    }
                 }
             }
         }
@@ -685,6 +735,14 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 fullScreenLcd = store.fullScreenLcdMode
                 if (!liveMirror) {
                     // Standalone mode: ROM is available locally, do NOT interrupt or sync state!
+                    // Only auto-start if the current item was waiting for its ROM to be synced!
+                    val cur = currentItem
+                    if (cur != null && cur.id == syncedId && cur.isColorTama && !isLocalColorActive) {
+                        val refreshed = list.firstOrNull { it.id == syncedId }
+                        if (refreshed != null) {
+                            loadWearGame(refreshed, useLiveMirror = false)
+                        }
+                    }
                     return@collect
                 }
                 val target = list.firstOrNull { it.id == syncedId }
@@ -710,7 +768,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             if (isLiveMirrorActive) {
                 sendRemoteCommand("P:$id")
             } else {
-                bridge.pressButton(id)
+                pressLocal(id)
             }
         }
 
@@ -718,7 +776,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             if (isLiveMirrorActive) {
                 sendRemoteCommand("R:$id")
             } else {
-                bridge.releaseButton(id)
+                releaseLocal(id)
             }
         }
 
@@ -731,9 +789,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 sendRemoteCommand("PULSE:$id")
             } else {
                 scope.launch {
-                    bridge.pressButton(id)
+                    pressLocal(id)
                     delay(130L)
-                    bridge.releaseButton(id)
+                    releaseLocal(id)
                 }
             }
         }
@@ -747,9 +805,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 sendRemoteCommand("COMBO:${btns.joinToString(",")}")
             } else {
                 scope.launch {
-                    btns.forEach { bridge.pressButton(it) }
+                    btns.forEach { pressLocal(it) }
                     delay(165L)
-                    btns.forEach { bridge.releaseButton(it) }
+                    btns.forEach { releaseLocal(it) }
                 }
             }
         }
@@ -762,9 +820,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             } else {
                 scope.launch {
                     repeat(3) {
-                        bridge.pressButton(sensorBtn)
+                        pressLocal(sensorBtn)
                         delay(65L)
-                        bridge.releaseButton(sensorBtn)
+                        releaseLocal(sensorBtn)
                         delay(65L)
                     }
                 }
@@ -966,13 +1024,14 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     },
                     onSyncClock = {
                         if (isLiveMirrorActive) sendRemoteCommand("CLOCK")
+                        else if (isLocalColorActive) colorSession.syncClockNow(notify = true)
                         else bridge.syncClockToAndroidNow(force = true)
                         showMenu = false
                     },
                     onReset = {
                         if (isLiveMirrorActive) sendRemoteCommand("RESET")
                         else {
-                            bridge.reset()
+                            if (isLocalColorActive) colorSession.reset() else bridge.reset()
                             audioEngine.reset()
                         }
                         showMenu = false
@@ -983,9 +1042,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             val prev = currentItem
                             withContext(Dispatchers.IO) {
                                 if (!isLiveMirrorActive && prev != null) {
-                                    bridge.exportStateBytes()?.let { store.saveLocalState(prev, it) }
+                                    exportLocalState()?.let { store.saveLocalState(prev, it) }
                                 }
-                                bridge.stopSession()
+                                stopLocalEngines()
                                 audioEngine.reset()
                             }
                             if (isLiveMirrorActive) {
@@ -1036,7 +1095,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             } else {
                 val prepared = activePrepared
                 if (prepared != null && !loading) {
-                    val isColorTama = prepared.item.core.equals("S1C33", ignoreCase = true)
+                    val isColorTama = prepared.item.isColorTama
                     val (btnA, btnB, btnC) = remember(prepared.buttonIds) {
                         ControlDefaults.resolveAbcButtons(prepared.buttonIds)
                     }
@@ -1048,23 +1107,46 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
                     if (isColorTama) {
                         val bmp = colorBitmapState
-                        Canvas(
+                        val redrawTick = colorFrameTick
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black)
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center
                         ) {
-                            if (bmp != null && !bmp.isRecycled) {
-                                val side = minOf(size.width, size.height) * if (fullScreenLcd) 0.72f else 0.62f
-                                val left = (size.width - side) * 0.5f
-                                val top = (size.height - side) * 0.5f
-                                drawIntoCanvas { c ->
-                                    c.nativeCanvas.drawBitmap(
-                                        bmp,
-                                        null,
-                                        RectF(left, top, left + side, top + side),
-                                        colorPixelPaint
-                                    )
+                            Canvas(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                @Suppress("UNUSED_VARIABLE")
+                                val triggerRedraw = redrawTick
+                                if (bmp != null && !bmp.isRecycled) {
+                                    val side = minOf(size.width, size.height) * if (fullScreenLcd) 0.72f else 0.62f
+                                    val left = (size.width - side) * 0.5f
+                                    val top = (size.height - side) * 0.5f
+                                    drawIntoCanvas { c ->
+                                        c.nativeCanvas.drawBitmap(
+                                            bmp,
+                                            null,
+                                            RectF(left, top, left + side, top + side),
+                                            colorPixelPaint
+                                        )
+                                    }
                                 }
+                            }
+                            if (bmp == null || bmp.isRecycled) {
+                                Text(
+                                    text = if (liveMirror) {
+                                        "Connecting to phone…"
+                                    } else if (!prepared.hasLocalRom) {
+                                        "Sync ROM from Phone\nto play standalone"
+                                    } else {
+                                        "Booting ${prepared.item.displayName}…"
+                                    },
+                                    color = Color(0xFF9EC4BC),
+                                    fontSize = 10.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 24.dp)
+                                )
                             }
                         }
                     } else {
@@ -1371,6 +1453,74 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     private suspend fun startLocalEmulation(prepared: WearPreparedGame, onStatus: (String) -> Unit) {
         withContext(Dispatchers.IO) {
+            if (prepared.item.isColorTama) {
+                val romPath = prepared.resolvedRomPath
+                if (romPath.isNullOrBlank()) {
+                    isLocalColorActive = false
+                    onStatus("Sync ${prepared.item.displayName} from Phone once to play standalone")
+                    return@withContext
+                }
+                val devKey = prepared.colorDeviceKey ?: "idl"
+                val savPath = prepared.colorSavePath ?: ""
+                var reusableBmp: android.graphics.Bitmap? = null
+                var lastCacheMs = 0L
+                val started = colorSession.start(
+                    deviceKey = devKey,
+                    romPath = romPath,
+                    savPath = savPath,
+                    initialStateBytes = prepared.initialStateBytes,
+                    autoSync = true,
+                    initialStayAwake = store.keepColorDisplayAwake,
+                    cb = object : TamaColorCallbacks {
+                        override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
+                            if (isLiveMirrorActive) return
+                            val w = width.coerceAtLeast(1)
+                            val h = height.coerceAtLeast(1)
+                            val bmp = reusableBmp?.takeIf { !it.isRecycled && it.width == w && it.height == h }
+                                ?: android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also {
+                                    reusableBmp = it
+                                }
+                            bmp.setPixels(pixelsArgb, 0, w, 0, 0, w, h)
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastCacheMs >= 1500L) {
+                                lastCacheMs = now
+                                val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 65, width = w, height = h)
+                                WearLiveColorCache.put(prepared.item.id, jpg)
+                            }
+                            runOnUiThread {
+                                colorBitmapState = bmp
+                                colorFrameTick++
+                            }
+                        }
+
+                        override fun onAudioBatch(packedEvents: ByteArray) {
+                            // Local Color Tamagotchis emit crisp 44.1 kHz PCM via onPcmAudio
+                        }
+
+                        override fun onPcmAudio(samples: ShortArray, sampleRate: Int) {
+                            if (!isLiveMirrorActive && !isAmbientState && !store.audioMuted) {
+                                audioEngine.submitPcmSamples(samples, sampleRate)
+                            }
+                        }
+
+                        override fun onAudioReset() {
+                            audioEngine.reset()
+                        }
+
+                        override fun onClockSyncResult(success: Boolean, message: String) {
+                            onStatus(message)
+                        }
+
+                        override fun onError(message: String) {
+                            onStatus(message)
+                        }
+                    }
+                )
+                isLocalColorActive = started
+                return@withContext
+            }
+
+            isLocalColorActive = false
             bridge.startSession(
                 configJson = prepared.resolvedConfigJson,
                 callbacks = object : EmulatorCallbacks {
@@ -1410,7 +1560,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 },
                 autoSyncClock = true,
                 initialStateBytes = prepared.initialStateBytes,
-                targetFps = if (prepared.item.core.equals("SPLB32", ignoreCase = true)) 15 else 24
+                targetFps = 30
             )
         }
     }
@@ -1450,10 +1600,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         if (isLiveMirrorActive) {
             stopPhoneMirrorSessionAsync()
         } else {
-            bridge.pause()
+            pauseLocal()
             currentItem?.let { item ->
                 Thread {
-                    bridge.exportStateBytes()?.let { store.saveLocalState(item, it) }
+                    exportLocalState()?.let { store.saveLocalState(item, it) }
                     BrickComplicationRefresher.requestLcdRefresh(applicationContext)
                 }.start()
             }
@@ -1467,7 +1617,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         if (isLiveMirrorActive) {
             ioScope.launch { startPhoneMirrorSession() }
         } else {
-            bridge.resume()
+            resumeLocal()
         }
     }
 
@@ -1478,7 +1628,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         Wearable.getMessageClient(this).removeListener(this)
         networkClient.disconnect(notify = false)
         if (isLiveMirrorActive) stopPhoneMirrorSessionAsync()
-        bridge.stopSession()
+        stopLocalEngines()
         audioEngine.stop()
     }
 }

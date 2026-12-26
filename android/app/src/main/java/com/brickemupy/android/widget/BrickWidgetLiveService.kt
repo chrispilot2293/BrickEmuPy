@@ -899,6 +899,7 @@ class BrickWidgetLiveService : Service() {
                 savPath = savPath,
                 initialStateBytes = savedState,
                 autoSync = prefs.autoSyncClock,
+                initialStayAwake = prefs.keepColorDisplayAwake,
                 cb = object : TamaColorCallbacks {
                     override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
                         runtime.lastCallbackMs.set(SystemClock.uptimeMillis())
@@ -906,9 +907,7 @@ class BrickWidgetLiveService : Service() {
                         pushColorFrame(runtime, pixelsArgb, width, height)
                     }
                     override fun onAudioBatch(packedEvents: ByteArray) {
-                        if (shouldEmulateLocally() && !globalMuted && runtime.soundEnabled) {
-                            runtime.audioEngine.submitBatch(packedEvents)
-                        }
+                        // Color cores (S1C33, Nijiiro ON/Meets, Paradise) output crisp 44.1 kHz PCM via onPcmAudio
                     }
                     override fun onPcmAudio(samples: ShortArray, sampleRate: Int) {
                         if (shouldEmulateLocally() && !globalMuted && runtime.soundEnabled) {

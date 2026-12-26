@@ -359,8 +359,8 @@ fun PlayScreen(
                                 )
                             }
                         }
-                        // Dual-Device Virtual Link (IR / NFC / UART / 2-Pin)
-                        if (uiState.activeGame != null && !uiState.isStopped) {
+                        // Dual-Device Virtual Link (IR / NFC / UART / 2-Pin) — only shown for link-capable devices
+                        if (uiState.activeGame?.supportsLinking == true && !uiState.isStopped) {
                             IconButton(
                                 onClick = { showLinkSheet = true },
                                 modifier = Modifier.size(38.dp)
@@ -458,8 +458,9 @@ fun PlayScreen(
                     LoadingIndicator(modifier = Modifier.size(56.dp))
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "Powering up handheld…",
-                        style = MaterialTheme.typography.titleMedium
+                        text = uiState.loadingStatusText,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
@@ -882,9 +883,9 @@ fun PlayScreen(
                 Text("Tamagotchi P's Virtual Deco Pierce (VDP)", style = MaterialTheme.typography.titleLarge)
                 Text(
                     text = if (uiState.activeVdpName != null) {
-                        "Attached Pierce: ${uiState.activeVdpName}"
+                        "Attached Pierce(s): ${uiState.activeVdpName}\nYou can add additional .png / .jpg / .bin / .vdp / .zip parts to combine multi-file VDPs."
                     } else {
-                        "No Virtual Deco Pierce attached. Select a .vdp or Deco Pierce ROM dump to link with your Tamagotchi P's."
+                        "No Virtual Deco Pierce attached. Select one or more .png, .jpg, .bin, .vdp, or .zip Deco Pierce files to link with your Tamagotchi P's."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colorScheme.onSurfaceVariant
@@ -902,7 +903,7 @@ fun PlayScreen(
                     ) {
                         Icon(Icons.Rounded.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (uiState.activeVdpName != null) "Change VDP" else "Attach VDP")
+                        Text(if (uiState.activeVdpName != null) "Add VDP / PNG(s)" else "Attach VDP / PNG(s)")
                     }
                     if (uiState.activeVdpName != null) {
                         OutlinedButton(
@@ -912,7 +913,7 @@ fun PlayScreen(
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Eject Pierce")
+                            Text("Eject / Clear")
                         }
                     }
                 }
@@ -924,14 +925,11 @@ fun PlayScreen(
     if (showLinkSheet) {
         val linkSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val active = uiState.activeGame
+        val activeProto = active?.linkProtocolKey
         val compatiblePeers = remember(uiState.catalog, active) {
-            uiState.catalog.filter { candidate ->
-                candidate.isPlayable && active != null && (
-                    (active.core.equals("S1C33", true) && candidate.core.equals("S1C33", true)) ||
-                        (active.core.equals("SPLB32", true) && candidate.core.equals("SPLB32", true)) ||
-                        (active.core.equals("E0C6200", true) && candidate.core.equals("E0C6200", true)) ||
-                        (active.core.equals("SONIX_CM3", true) && candidate.core.equals("SONIX_CM3", true))
-                    )
+            if (active == null || activeProto == null) emptyList()
+            else uiState.catalog.filter { candidate ->
+                candidate.isPlayable && candidate.linkProtocolKey == activeProto
             }
         }
         ModalBottomSheet(

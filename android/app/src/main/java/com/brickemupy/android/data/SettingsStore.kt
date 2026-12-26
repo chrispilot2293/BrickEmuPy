@@ -13,10 +13,22 @@ import com.brickemupy.android.model.GlobalControlSettings
 import com.brickemupy.android.model.LcdStyleConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val Context.dataStore by preferencesDataStore(name = "brickemupy_settings")
+
+@Serializable
+data class CustomTamaSession(
+    val sessionId: String,
+    val baseEntryId: String,
+    val modelGroupId: String,
+    val label: String,
+    val variantKey: String = "",
+    val colorDeviceKey: String? = null,
+    val defaultShellAsset: String? = null
+)
 
 data class AppPreferencesState(
     val lastGameId: String = "5309350f-016e-420a-b04d-38dca5d5a303",
@@ -40,10 +52,18 @@ data class AppPreferencesState(
     val autoSyncWearOs: Boolean = true,
     val playUiCollapsed: Boolean = false,
     val keepRunningScreenOff: Boolean = false,
-    val attentionCallNotifications: Boolean = false
+    val keepColorDisplayAwake: Boolean = false,
+    val attentionCallNotifications: Boolean = false,
+    val customSessions: List<CustomTamaSession> = emptyList()
 ) {
     companion object {
         const val E23_BRICK_GAME_ID = "5309350f-016e-420a-b04d-38dca5d5a303"
+    }
+
+    fun vdpPathsFor(gameId: String?): List<String> {
+        if (gameId.isNullOrBlank()) return emptyList()
+        val raw = deviceVdpPaths[gameId] ?: return emptyList()
+        return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
     }
 
     fun lcdStyleFor(gameId: String?): LcdStyleConfig {
@@ -103,7 +123,9 @@ class SettingsStore(private val context: Context) {
         val AUTO_SYNC_WEAR_OS = booleanPreferencesKey("auto_sync_wear_os")
         val PLAY_UI_COLLAPSED = booleanPreferencesKey("play_ui_collapsed")
         val KEEP_RUNNING_SCREEN_OFF = booleanPreferencesKey("keep_running_screen_off")
+        val KEEP_COLOR_DISPLAY_AWAKE = booleanPreferencesKey("keep_color_display_awake")
         val ATTENTION_CALL_NOTIFICATIONS = booleanPreferencesKey("attention_call_notifications")
+        val CUSTOM_SESSIONS_JSON = stringPreferencesKey("custom_sessions_json")
     }
 
     val stateFlow: Flow<AppPreferencesState> = context.dataStore.data.map { prefs ->
@@ -139,6 +161,10 @@ class SettingsStore(private val context: Context) {
             runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         } ?: emptyMap()
 
+        val customSessions = prefs[Keys.CUSTOM_SESSIONS_JSON]?.let {
+            runCatching { json.decodeFromString<List<CustomTamaSession>>(it) }.getOrNull()
+        } ?: emptyList()
+
         AppPreferencesState(
             lastGameId = prefs[Keys.LAST_GAME_ID] ?: "5309350f-016e-420a-b04d-38dca5d5a303",
             lcdStyle = lcdStyle,
@@ -161,7 +187,9 @@ class SettingsStore(private val context: Context) {
             autoSyncWearOs = prefs[Keys.AUTO_SYNC_WEAR_OS] ?: true,
             playUiCollapsed = prefs[Keys.PLAY_UI_COLLAPSED] ?: false,
             keepRunningScreenOff = prefs[Keys.KEEP_RUNNING_SCREEN_OFF] ?: false,
-            attentionCallNotifications = prefs[Keys.ATTENTION_CALL_NOTIFICATIONS] ?: false
+            keepColorDisplayAwake = prefs[Keys.KEEP_COLOR_DISPLAY_AWAKE] ?: false,
+            attentionCallNotifications = prefs[Keys.ATTENTION_CALL_NOTIFICATIONS] ?: false,
+            customSessions = customSessions
         )
     }
 
@@ -287,6 +315,10 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[Keys.KEEP_RUNNING_SCREEN_OFF] = enabled }
     }
 
+    suspend fun setKeepColorDisplayAwake(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.KEEP_COLOR_DISPLAY_AWAKE] = enabled }
+    }
+
     suspend fun setAttentionCallNotifications(enabled: Boolean) {
         context.dataStore.edit { it[Keys.ATTENTION_CALL_NOTIFICATIONS] = enabled }
     }
@@ -306,16 +338,67 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setDeviceVdpPath(gameId: String, vdpPath: String?) {
+        setDeviceVdpPaths(gameId, if (vdpPath.isNullOrBlank()) emptyList() else listOf(vdpPath))
+    }
+
+    suspend fun setDeviceVdpPaths(gameId: String, vdpPaths: List<String>) {
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.DEVICE_VDP_PATHS_JSON]?.let {
                 runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
-            if (vdpPath.isNullOrBlank()) {
+            val cleaned = vdpPaths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (cleaned.isEmpty()) {
                 current.remove(gameId)
             } else {
-                current[gameId] = vdpPath
+                current[gameId] = cleaned.joinToString("\n")
             }
             prefs[Keys.DEVICE_VDP_PATHS_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun addDeviceVdpPaths(gameId: String, newPaths: List<String>) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DEVICE_VDP_PATHS_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            val existing = current[gameId]?.split('\n')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+            val merged = (existing + newPaths.map { it.trim() }.filter { it.isNotEmpty() }).distinct()
+            if (merged.isEmpty()) {
+                current.remove(gameId)
+            } else {
+                current[gameId] = merged.joinToString("\n")
+            }
+            prefs[Keys.DEVICE_VDP_PATHS_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun addCustomSession(session: CustomTamaSession) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_SESSIONS_JSON]?.let {
+                runCatching { json.decodeFromString<List<CustomTamaSession>>(it) }.getOrNull()
+            }?.toMutableList() ?: mutableListOf()
+            current.removeAll { it.sessionId == session.sessionId }
+            current.add(session)
+            prefs[Keys.CUSTOM_SESSIONS_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun removeCustomSession(sessionId: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_SESSIONS_JSON]?.let {
+                runCatching { json.decodeFromString<List<CustomTamaSession>>(it) }.getOrNull()
+            }?.toMutableList() ?: mutableListOf()
+            current.removeAll { it.sessionId == sessionId }
+            prefs[Keys.CUSTOM_SESSIONS_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun renameCustomSession(sessionId: String, newLabel: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_SESSIONS_JSON]?.let {
+                runCatching { json.decodeFromString<List<CustomTamaSession>>(it) }.getOrNull()
+            }?.map { if (it.sessionId == sessionId) it.copy(label = newLabel) else it } ?: emptyList()
+            prefs[Keys.CUSTOM_SESSIONS_JSON] = json.encodeToString(current)
         }
     }
 

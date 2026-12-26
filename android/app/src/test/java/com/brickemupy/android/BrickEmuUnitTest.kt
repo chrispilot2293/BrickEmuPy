@@ -392,4 +392,157 @@ class BrickEmuUnitTest {
             assertTrue("Missing S1C33 device profile for $k", profile != null)
         }
     }
+
+    @Test
+    fun v31_sonixKeyFinderRecoversKnownDeviceKeyAndDecrypts() {
+        // Construct a synthetic encrypted Sonix V3 Paradise flash dump with known key 0x00001234
+        val secretKey = 0x00001234
+        val image = ByteArray(0x2000)
+        fun putLe32(buf: ByteArray, off: Int, v: Int) {
+            buf[off] = (v and 0xFF).toByte()
+            buf[off + 1] = ((v ushr 8) and 0xFF).toByte()
+            buf[off + 2] = ((v ushr 16) and 0xFF).toByte()
+            buf[off + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+        // Sonix SNC7320 V3 load table at offset 0x0000
+        val magic = "SNC7320".toByteArray(Charsets.US_ASCII)
+        System.arraycopy(magic, 0, image, 0, magic.size)
+        putLe32(image, 0x08, 1) // load_cfg bit 0 = encrypted
+        putLe32(image, 0x1F8, 0x5A5A_0033) // VERSION_V3 (CBC)
+        // AES key (32 bytes at 0x28..0x48)
+        for (i in 0 until 32) image[0x28 + i] = ((i * 7 + 3) and 0xFF).toByte()
+        // sramCode region at flash offset 0x1000 (XIP_UNCACHED 0x6000_1000), length 0x200
+        putLe32(image, 0x90, 0x6000_1000)
+        putLe32(image, 0x94, 0x200)
+
+        // Plaintext Cortex-M3 vector table at offset 0x1000: SP = 0x20008000, Reset/NMI/HardFault odd Thumb
+        val plain = ByteArray(16)
+        putLe32(plain, 0, 0x20008000)
+        putLe32(plain, 4, 0x00000101)
+        putLe32(plain, 8, 0x00000105)
+        putLe32(plain, 12, 0x00000109)
+        assertTrue(com.brickemupy.android.cores.capybara.SonixKeyFinder.isPlausibleVectorBlock(plain, 0))
+
+        // Encrypt plain using Sonix V3 CBC inverse: ct = AES_ENC(keyRev, rev(plain) XOR iv(secretKey)); flash = rev(ct)
+        val keyRev = image.copyOfRange(0x28, 0x48).also { it.reverse() }
+        val iv = keyRev.copyOfRange(0x10, 0x20)
+        val dkBytes = byteArrayOf(
+            ((secretKey ushr 24) and 0xFF).toByte(),
+            ((secretKey ushr 16) and 0xFF).toByte(),
+            ((secretKey ushr 8) and 0xFF).toByte(),
+            (secretKey and 0xFF).toByte()
+        )
+        for (i in 0 until 16) {
+            iv[i] = ((iv[i].toInt() and 0xFF) xor (dkBytes[i and 3].toInt() and 0xFF)).toByte()
+        }
+        val ivBlock = com.brickemupy.android.cores.capybara.CapybaraAes(keyRev.copyOfRange(0, 16)).encryptBlock(iv)
+        val xored = plain.copyOf().also { it.reverse() }
+        for (i in 0 until 16) {
+            xored[i] = ((xored[i].toInt() and 0xFF) xor (ivBlock[i].toInt() and 0xFF)).toByte()
+        }
+        val ct = com.brickemupy.android.cores.capybara.CapybaraAes(keyRev).encryptBlock(xored)
+        ct.reverse()
+        System.arraycopy(ct, 0, image, 0x1000, 16)
+
+        val recovered = com.brickemupy.android.cores.capybara.SonixKeyFinder.search(
+            buf = image,
+            threads = 2,
+            startKey = 0L,
+            endKeyExclusive = 0x4000L
+        )
+        assertEquals("SonixKeyFinder must recover exact 32-bit device key", secretKey, recovered)
+    }
+
+    @Test
+    fun v31_s1c33VdpExtractsTamagoFromPngTrailerAndCombinesMultiPart() {
+        val dev = com.brickemupy.android.cores.s1c33.S1C33Devices.find("ps")!!
+        val state = com.brickemupy.android.cores.s1c33.S1C33State(dev).apply {
+            rom.fill(0xFF.toByte())
+        }
+        // Minimal PNG header + IEND chunk
+        val pngHeaderAndIend = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte()
+        )
+        // Plain PNG with no TAMAGO or SPI trailer must be rejected
+        assertTrue(!state.vdp.attach(state, pngHeaderAndIend))
+        assertTrue(!state.vdp.attached)
+        assertTrue(!state.vdp.spiMode)
+
+        // Build two authentic .png VDP parts with TAMAGO records appended after IEND
+        fun makeTamagoRecord(catByte: Int, fill: Byte): ByteArray {
+            val len = 0x80
+            val out = ByteArray(len)
+            val magic = "TAMAGO".toByteArray(Charsets.US_ASCII)
+            System.arraycopy(magic, 0, out, 0, magic.size)
+            // declared length at offset 0x48..0x4B (big-endian)
+            out[0x48] = ((len ushr 24) and 0xFF).toByte()
+            out[0x49] = ((len ushr 16) and 0xFF).toByte()
+            out[0x4A] = ((len ushr 8) and 0xFF).toByte()
+            out[0x4B] = (len and 0xFF).toByte()
+            // Tamagotchi P's type (0x81) & category byte at dev.dlcCatOff
+            out[0x4E] = 0x81.toByte()
+            out[dev.dlcCatOff] = catByte.toByte()
+            for (i in 0x54 until len - 2) out[i] = fill
+            // 16-bit big-endian sum MAC in final 2 bytes
+            var sum = 0
+            for (i in 0 until len - 2) sum += out[i].toInt() and 0xFF
+            out[len - 2] = ((sum ushr 8) and 0xFF).toByte()
+            out[len - 1] = (sum and 0xFF).toByte()
+            return out
+        }
+
+        val part1 = pngHeaderAndIend + makeTamagoRecord(0x02, 0x11)
+        val part2 = pngHeaderAndIend + makeTamagoRecord(0x0D, 0x22)
+        assertTrue(state.vdp.attach(state, part1))
+        assertTrue(state.vdp.attached)
+        assertTrue(!state.vdp.spiMode)
+        assertTrue(state.vdp.attach(state, part2))
+        assertTrue(state.vdp.attached)
+
+        // Ejecting clears all parts and restores NOR flash cleanly
+        state.vdp.attach(state, null)
+        assertTrue(!state.vdp.attached)
+
+        // PNG with >= 4 KiB raw SPI flash payload after IEND mounts cleanly in spiMode
+        val spiPng = pngHeaderAndIend + ByteArray(8192) { 0x5A }
+        assertTrue(state.vdp.attach(state, spiPng))
+        assertTrue(state.vdp.attached)
+        assertTrue(state.vdp.spiMode)
+    }
+
+    @Test
+    fun v31_supportsLinkingMatchesOnlyLinkCapableDevices() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        fun makeEntry(core: String, periphsJson: String? = null): com.brickemupy.android.model.BrickGameEntry {
+            val raw = periphsJson?.let { json.parseToJsonElement(it) as kotlinx.serialization.json.JsonObject }
+            return com.brickemupy.android.model.BrickGameEntry(
+                id = "test",
+                fileName = "test.brick",
+                displayName = "Test",
+                core = core,
+                clockHz = 32768L,
+                category = GameCategory.TAMAGOTCHI,
+                credits = "",
+                facePathRaw = "",
+                romPathRaw = null,
+                soundRomPathRaw = null,
+                hasBundledRom = true,
+                hasExternalRom = false,
+                isImported = false,
+                rawConfigJson = raw
+            )
+        }
+        // Non-linking devices (P1, P2, Angel, Morino, Umino, ON/Meets, Brick Games) must hide Link icon
+        assertTrue(!makeEntry("E0C6200", """{"peripherals":{"direct_input":{}}}""").supportsLinking)
+        assertTrue(!makeEntry("HT943").supportsLinking)
+        assertTrue(!makeEntry("GPL191X").supportsLinking)
+        assertTrue(!makeEntry("GPBT03").supportsLinking)
+
+        // Link-capable devices (Connection V3 / Uratama, Color S1C33, Paradise, Digimon CON_DGM)
+        assertTrue(makeEntry("SPLB32").supportsLinking)
+        assertTrue(makeEntry("S1C33").supportsLinking)
+        assertTrue(makeEntry("SONIX_CM3").supportsLinking)
+        assertTrue(makeEntry("E0C6200", """{"peripherals":{"CON_DGM":{}}}""").supportsLinking)
+    }
 }

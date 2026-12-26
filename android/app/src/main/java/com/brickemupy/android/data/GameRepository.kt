@@ -51,7 +51,194 @@ data class PreparedGameSession(
  */
 class GameRepository(private val context: Context) {
 
+    private data class ShellDefaultSpec(
+        val label: String,
+        val overrideAssetPath: String? = null
+    )
+
+    private data class ModelGroupMeta(
+        val groupId: String,
+        val groupTitle: String,
+        val releaseOrder: Int,
+        val releaseYear: String,
+        val primaryVariantLabel: String
+    )
+
+    private data class BuiltinVariantSpec(
+        val variantId: String,
+        val baseEntryId: String,
+        val modelGroupId: String,
+        val modelGroupTitle: String,
+        val variantLabel: String,
+        val releaseOrder: Int,
+        val releaseYear: String,
+        val defaultShellName: String? = null,
+        val defaultShellAssetOverride: String? = null,
+        val colorDeviceKeyOverride: String? = null,
+        val romAliases: List<String> = emptyList()
+    )
+
     companion object {
+        const val ID_P1_EN = "49236f71-6338-4284-8aa0-93e250739d38"
+        const val ID_P1_JP = "5864af73-ddd9-4dcd-a5e7-2fa64a4a6c5a"
+        const val ID_P2 = "caf3dcea-a286-493e-a7bb-0072c2cbdc26"
+        const val ID_MOTHRA = "36991475-506f-4b27-b3e1-f90f4374df75"
+        const val ID_ANGEL = "d7b4a30e-29a3-4d4b-ab6a-dcdd66fc01e8"
+        const val ID_GENJINTCH = "26aef5d0-ed06-4c3e-be88-cfbd62da37b3"
+        const val ID_MORINO = "3a513c02-f598-419e-bd5a-2ff0f6a23f98"
+        const val ID_UMINO = "099fee90-a419-4595-8618-694806fb1721"
+        const val ID_YASASHII = "fbdd6952-910b-41fc-b93d-55315ed4aa14"
+        const val ID_V3_US = "cde2b25c-26ab-4255-af68-8c860d61e17d"
+        const val ID_V3_EU = "89825286-9f23-4eb8-94c8-8eac22461378"
+        const val ID_URATAMA = "89fe2277-319d-41a1-b7c7-b568a8e64727"
+        const val ID_PLUS_COLOR = "c0100001-51c3-4a01-9001-000000000001"
+        const val ID_HEXAGONTCHI = "c0100002-51c3-4a02-9002-000000000002"
+        const val ID_ID = "c0100003-51c3-4a03-9003-000000000003"
+        const val ID_ID_MELODY = "c0100004-51c3-4a04-9004-000000000004"
+        const val ID_IDL = "c0100005-51c3-4a05-9005-000000000005"
+        const val ID_PS = "c0100006-51c3-4a06-9006-000000000006"
+        const val ID_4U = "c0100007-51c3-4a07-9007-000000000007"
+        const val ID_4U_PLUS = "c0100008-51c3-4a08-9008-000000000008"
+        const val ID_MINI_2017 = "b72ad273-191f-4dec-893c-ef9f7ca14679"
+        const val ID_ON_MEETS = "c0200001-926a-4b01-a001-000000000001"
+        const val ID_PARADISE = "c0300001-c3a0-4c01-b001-000000000001"
+
+        private val SHELL_DEFAULTS: Map<String, ShellDefaultSpec> = mapOf(
+            ID_P1_EN to ShellDefaultSpec("White/Black"),
+            ID_P1_JP to ShellDefaultSpec("White/Black"),
+            ID_P2 to ShellDefaultSpec("White", "shells/P2White.svg"),
+            ID_ANGEL to ShellDefaultSpec("White", "shells/AngelWhite.svg"),
+            ID_V3_EU to ShellDefaultSpec("Blue Surf"),
+            ID_V3_US to ShellDefaultSpec("Blue Surf"),
+            ID_URATAMA to ShellDefaultSpec("Frog"),
+            ID_PLUS_COLOR to ShellDefaultSpec("White", "shells/TMGC_PlusColor_White.svg"),
+            ID_HEXAGONTCHI to ShellDefaultSpec("Hexagontchi"),
+            ID_ID to ShellDefaultSpec("Green"),
+            ID_ID_MELODY to ShellDefaultSpec("Melody"),
+            ID_IDL to ShellDefaultSpec("Green"),
+            ID_PS to ShellDefaultSpec("Green"),
+            ID_4U to ShellDefaultSpec("Blue", "shells/Tamagotchi_4U_Blue.svg"),
+            ID_4U_PLUS to ShellDefaultSpec("Lime Green", "shells/Tamagotchi_4U_Plus_LimeGreen.svg")
+        )
+
+        private val MODEL_GROUPS: Map<String, ModelGroupMeta> = mapOf(
+            ID_P1_JP to ModelGroupMeta(ID_P1_EN, "Tamagotchi P1", 101, "Nov 1996", "Japanese"),
+            ID_P1_EN to ModelGroupMeta(ID_P1_EN, "Tamagotchi P1", 101, "May 1997", "English"),
+            ID_P2 to ModelGroupMeta(ID_P2, "Tamagotchi P2", 103, "1997 (Gen 2)", "English"),
+            ID_MOTHRA to ModelGroupMeta(ID_MOTHRA, "Tamagotchi Mothra", 104, "Jul 1997", "Japanese"),
+            ID_ANGEL to ModelGroupMeta(ID_ANGEL, "Tamagotchi Angel", 105, "Aug 1997", "Japanese"),
+            ID_GENJINTCH to ModelGroupMeta(ID_GENJINTCH, "Tamagotchi Genjintch", 106, "Nov 1997", "Japanese"),
+            ID_MORINO to ModelGroupMeta(ID_MORINO, "Tamagotchi Morino", 107, "Feb 1998", "Japanese"),
+            ID_UMINO to ModelGroupMeta(ID_UMINO, "Tamagotchi Umino", 108, "Mar 1998", "Japanese"),
+            ID_YASASHII to ModelGroupMeta(ID_YASASHII, "Tamagotchi Yasashii", 109, "May 1998", "Japanese"),
+            ID_V3_US to ModelGroupMeta(ID_V3_EU, "Tamagotchi Connection V3", 110, "Feb 2006", "US"),
+            ID_V3_EU to ModelGroupMeta(ID_V3_EU, "Tamagotchi Connection V3", 110, "Feb 2006", "EU"),
+            ID_URATAMA to ModelGroupMeta(ID_URATAMA, "Tamagotchi Uratama", 112, "Jul 2006", "Japanese"),
+            ID_PLUS_COLOR to ModelGroupMeta(ID_PLUS_COLOR, "Tamagotchi Plus Color", 113, "Nov 2008 • Color", "Japanese"),
+            ID_HEXAGONTCHI to ModelGroupMeta(ID_PLUS_COLOR, "Tamagotchi Plus Color", 113, "Jul 2009 • Color", "Hexagontchi (JP)"),
+            ID_ID to ModelGroupMeta(ID_ID, "Tamagotchi iD", 115, "Nov 2009 • Color", "Japanese"),
+            ID_ID_MELODY to ModelGroupMeta(ID_ID, "Tamagotchi iD", 115, "Jul 2010 • Color", "Lovely / Melody (JP)"),
+            ID_IDL to ModelGroupMeta(ID_IDL, "Tamagotchi iD L", 117, "Mar 2011 • Color", "Japanese"),
+            ID_PS to ModelGroupMeta(ID_PS, "Tamagotchi P's", 118, "Nov 2012 • Color", "Japanese"),
+            ID_4U to ModelGroupMeta(ID_4U, "Tamagotchi 4U", 119, "Sep 2014 • Color", "Japanese"),
+            ID_4U_PLUS to ModelGroupMeta(ID_4U_PLUS, "Tamagotchi 4U+", 120, "Jul 2015 • Color", "Japanese"),
+            ID_MINI_2017 to ModelGroupMeta(ID_MINI_2017, "Tamagotchi Mini 2017", 121, "Oct 2017", "Standard"),
+            ID_ON_MEETS to ModelGroupMeta(ID_ON_MEETS, "Tamagotchi ON / Meets", 122, "Nov 2018 • Color", "Magic (JP)"),
+            ID_PARADISE to ModelGroupMeta(ID_PARADISE, "Tamagotchi Paradise", 123, "Jul 2025 • Color", "Land")
+        )
+
+        private val BUILTIN_VARIANTS: List<BuiltinVariantSpec> = listOf(
+            // P2, Angel, Umino JP/EN variants
+            BuiltinVariantSpec("${ID_P2}__jp", ID_P2, ID_P2, "Tamagotchi P2", "Japanese", 103, "1997 (Gen 2)", "White", "shells/P2White.svg"),
+            BuiltinVariantSpec("${ID_ANGEL}__en", ID_ANGEL, ID_ANGEL, "Tamagotchi Angel", "English", 105, "Aug 1997", "White", "shells/AngelWhite.svg"),
+            BuiltinVariantSpec("${ID_UMINO}__en", ID_UMINO, ID_UMINO, "Tamagotchi Umino", "English (Ocean)", 108, "Mar 1998"),
+
+            // Plus Color: Japanese (base), English, Hexagontchi (JP, base), Hexagontchi (EN)
+            BuiltinVariantSpec(
+                "${ID_PLUS_COLOR}__en", ID_PLUS_COLOR, ID_PLUS_COLOR, "Tamagotchi Plus Color",
+                "English", 113, "Nov 2008 • Color", "White", "shells/TMGC_PlusColor_White.svg", "plus-color",
+                listOf("plus-color-en.bin", "plus_color_en.bin", "tamagotchipluscolor_en.bin")
+            ),
+            BuiltinVariantSpec(
+                "${ID_HEXAGONTCHI}__en", ID_HEXAGONTCHI, ID_PLUS_COLOR, "Tamagotchi Plus Color",
+                "Hexagontchi (EN)", 113, "Jul 2009 • Color", "Hexagontchi", null, "plus-color-hexa",
+                listOf("hexagontchi_en.bin", "plus-color-hexa-en.bin")
+            ),
+
+            // iD: Japanese (base), English, Lovely/Melody (JP, base), Lovely/Melody (EN)
+            BuiltinVariantSpec(
+                "${ID_ID}__en", ID_ID, ID_ID, "Tamagotchi iD",
+                "English", 115, "Nov 2009 • Color", "Green", null, "id",
+                listOf("tamagotchiid_en.bin", "id_en.bin")
+            ),
+            BuiltinVariantSpec(
+                "${ID_ID_MELODY}__en", ID_ID_MELODY, ID_ID, "Tamagotchi iD",
+                "Lovely / Melody (EN)", 115, "Jul 2010 • Color", "Melody", null, "id-melody",
+                listOf("id_melody_en.bin", "lovelymelody_en.bin")
+            ),
+
+            // iD L: Japanese (base), English, 15th Anniversary (JP), 15th Anniversary (EN)
+            BuiltinVariantSpec(
+                "${ID_IDL}__en", ID_IDL, ID_IDL, "Tamagotchi iD L",
+                "English", 117, "Mar 2011 • Color", "Green", null, "idl",
+                listOf("tamagotchiidl_en.bin", "idl_en.bin", "id_l_en.bin")
+            ),
+            BuiltinVariantSpec(
+                "${ID_IDL}__15th_jp", ID_IDL, ID_IDL, "Tamagotchi iD L",
+                "15th Anniversary (JP)", 117, "Nov 2011 • Color", "15th Royal Purple",
+                "shells/Tamagotchi_iD_L_15th_RoyalPurple.svg", "idl",
+                listOf("idl_15th.bin", "idl_15th_jp.bin", "tamagotchiidl15th.bin")
+            ),
+            BuiltinVariantSpec(
+                "${ID_IDL}__15th_en", ID_IDL, ID_IDL, "Tamagotchi iD L",
+                "15th Anniversary (EN)", 117, "Nov 2011 • Color", "15th Royal Purple",
+                "shells/Tamagotchi_iD_L_15th_RoyalPurple.svg", "idl",
+                listOf("idl_15th_en.bin", "tamagotchiidl15th_en.bin")
+            ),
+
+            // P's, 4U, 4U+ English variants
+            BuiltinVariantSpec(
+                "${ID_PS}__en", ID_PS, ID_PS, "Tamagotchi P's",
+                "English", 118, "Nov 2012 • Color", "Green", null, "ps",
+                listOf("tamagotchips_en.bin", "ps_en.bin")
+            ),
+            BuiltinVariantSpec(
+                "${ID_4U}__en", ID_4U, ID_4U, "Tamagotchi 4U",
+                "English", 119, "Sep 2014 • Color", "Blue", "shells/Tamagotchi_4U_Blue.svg", "4u-plain",
+                listOf("tamagotchi4u_en.bin", "4u_en.bin")
+            ),
+            BuiltinVariantSpec(
+                "${ID_4U_PLUS}__en", ID_4U_PLUS, ID_4U_PLUS, "Tamagotchi 4U+",
+                "English", 120, "Jul 2015 • Color", "Lime Green", "shells/Tamagotchi_4U_Plus_LimeGreen.svg", "4u",
+                listOf("tamagotchi4uplus_en.bin", "4uplus_en.bin")
+            ),
+
+            // ON / Meets: Magic (JP base + EN), Fairy, Fantasy, Pastel, Sanrio, Sweets (JP & EN), Wonder Garden (EN only)
+            BuiltinVariantSpec("${ID_ON_MEETS}__magic_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Magic (EN)", 122, "Nov 2018 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("on_magic.bin", "meets_magic_en.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__fairy_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Fairy (JP)", 122, "Nov 2018 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("meets_fairy.bin", "meets_fairy_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__fairy_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Fairy (EN)", 122, "Nov 2018 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("on_fairy.bin", "meets_fairy_en.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__fantasy_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Fantasy (JP)", 122, "Jul 2019 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("meets_fantasy.bin", "meets_fantasy_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__fantasy_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Fantasy (EN)", 122, "Jul 2019 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("meets_fantasy_en.bin", "on_fantasy.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__pastel_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Pastel (JP)", 122, "Mar 2019 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("meets_pastel.bin", "meets_pastel_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__pastel_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Pastel (EN)", 122, "Mar 2019 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("meets_pastel_en.bin", "on_pastel.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__sanrio_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sanrio (JP)", 122, "Jun 2019 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("meets_sanrio.bin", "meets_sanrio_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__sanrio_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sanrio (EN)", 122, "Jun 2019 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("meets_sanrio_en.bin", "on_sanrio.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__sweets_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sweets (JP)", 122, "Nov 2019 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("meets_sweets.bin", "meets_sweets_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__sweets_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sweets (EN)", 122, "Nov 2019 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("meets_sweets_en.bin", "on_sweets.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__wondergarden_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Wonder Garden (EN)", 122, "Jul 2020 • Color", colorDeviceKeyOverride = "on_meets", romAliases = listOf("on_wondergarden.bin", "wondergarden.bin")),
+
+            // Paradise: Land (base), Water, Sky, Jade Forest, Tropical, Glacier, Neon Planets
+            BuiltinVariantSpec("${ID_PARADISE}__water", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Water", 123, "Jul 2025 • Color", colorDeviceKeyOverride = "paradise", romAliases = listOf("paradise_water.bin", "tamagotchiparadise_water.bin")),
+            BuiltinVariantSpec("${ID_PARADISE}__sky", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Sky", 123, "Jul 2025 • Color", colorDeviceKeyOverride = "paradise", romAliases = listOf("paradise_sky.bin", "tamagotchiparadise_sky.bin")),
+            BuiltinVariantSpec("${ID_PARADISE}__jade_forest", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Jade Forest", 123, "Jul 2025 • Color", colorDeviceKeyOverride = "paradise", romAliases = listOf("paradise_jade_forest.bin", "paradise_jadeforest.bin")),
+            BuiltinVariantSpec("${ID_PARADISE}__tropical", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Tropical", 123, "Jul 2025 • Color", colorDeviceKeyOverride = "paradise", romAliases = listOf("paradise_tropical.bin")),
+            BuiltinVariantSpec("${ID_PARADISE}__glacier", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Glacier", 123, "Jul 2025 • Color", colorDeviceKeyOverride = "paradise", romAliases = listOf("paradise_glacier.bin")),
+            BuiltinVariantSpec("${ID_PARADISE}__neon_planets", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Neon Planets", 123, "Jul 2025 • Color", colorDeviceKeyOverride = "paradise", romAliases = listOf("paradise_neon_planets.bin", "paradise_neonplanets.bin"))
+        )
+
+        private val VARIANT_ROM_ALIASES: Map<String, List<String>> =
+            BUILTIN_VARIANTS.associate { it.variantId to it.romAliases }
+
         private val COLOR_ROM_ALIASES: Map<String, List<String>> = mapOf(
             "plus-color" to listOf("tamagotchipluscolor.bin", "plus-color.bin", "plus_color.bin", "pluscolor.bin", "tmgc+c.bin", "tmgc_plus_color.bin"),
             "plus-color-hexa" to listOf("tamagotchipluscolorhexagontchi.bin", "plus-color-hexa.bin", "hexagontchi.bin", "hexa.bin"),
@@ -168,7 +355,7 @@ class GameRepository(private val context: Context) {
                 }
             }
 
-        // 3. All 74 bundled BrickEmuPy .brick configs
+        // 3. All bundled BrickEmuPy .brick configs
         bundledMap.values
             .filter { it.endsWith(".brick", ignoreCase = true) }
             .sortedBy { it.lowercase() }
@@ -190,9 +377,67 @@ class GameRepository(private val context: Context) {
                 }
             }
 
+        // 4. Built-in Tamagotchi edition & language sub-variants (Plus Color, iD, iD L, ON/Meets, Paradise, etc.)
+        val byId = results.associateBy { it.id }
+        for (spec in BUILTIN_VARIANTS) {
+            val base = byId[spec.baseEntryId] ?: continue
+            if (!seenIds.add(spec.variantId)) continue
+            val overridePath = prefs.romOverrides[spec.variantId]
+            val hasOverride = !overridePath.isNullOrBlank() && File(overridePath).exists()
+            val hasAliasSaf = spec.romAliases.any { safMap.containsKey(it) }
+            val hasAliasImported = spec.romAliases.any { File(importedDir, it).exists() }
+            val hasExternal = hasOverride || hasAliasSaf || hasAliasImported
+            val shellSpec = SHELL_DEFAULTS[spec.baseEntryId]
+            results.add(
+                base.copy(
+                    id = spec.variantId,
+                    displayName = "${spec.modelGroupTitle} • ${spec.variantLabel}",
+                    hasExternalRom = hasExternal,
+                    releaseOrder = spec.releaseOrder,
+                    releaseYear = spec.releaseYear,
+                    baseEntryId = spec.baseEntryId,
+                    modelGroupId = spec.modelGroupId,
+                    modelGroupTitle = spec.modelGroupTitle,
+                    variantLabel = spec.variantLabel,
+                    isCustomSession = false,
+                    parentRomFallbackId = null,
+                    defaultShellName = spec.defaultShellName ?: shellSpec?.label ?: base.defaultShellName,
+                    defaultShellAssetOverride = spec.defaultShellAssetOverride ?: shellSpec?.overrideAssetPath ?: base.defaultShellAssetOverride,
+                    colorDeviceKeyOverride = spec.colorDeviceKeyOverride ?: base.colorDeviceKeyOverride
+                )
+            )
+        }
+
+        // 5. User-created co-current Tamagotchi multi-sessions ("+ Start New Tama")
+        val allById = results.associateBy { it.id }
+        for (sess in prefs.customSessions) {
+            val base = allById[sess.baseEntryId] ?: continue
+            if (!seenIds.add(sess.sessionId)) continue
+            val ownOverride = prefs.romOverrides[sess.sessionId]
+            val baseOverride = prefs.romOverrides[sess.baseEntryId]
+            val hasOwnRom = !ownOverride.isNullOrBlank() && File(ownOverride).exists()
+            val hasBaseRom = (!baseOverride.isNullOrBlank() && File(baseOverride).exists()) || base.hasExternalRom
+            results.add(
+                base.copy(
+                    id = sess.sessionId,
+                    displayName = "${base.modelGroupTitle} • ${sess.label}",
+                    hasExternalRom = hasOwnRom || hasBaseRom,
+                    baseEntryId = base.baseEntryId,
+                    modelGroupId = sess.modelGroupId.ifBlank { base.modelGroupId },
+                    modelGroupTitle = base.modelGroupTitle,
+                    variantLabel = sess.label,
+                    isCustomSession = true,
+                    parentRomFallbackId = sess.baseEntryId,
+                    defaultShellAssetOverride = sess.defaultShellAsset ?: base.defaultShellAssetOverride,
+                    colorDeviceKeyOverride = sess.colorDeviceKey ?: base.colorDeviceKeyOverride
+                )
+            )
+        }
+
         results.sortedWith(
             compareBy<BrickGameEntry> { GameNameFormatter.categoryPriority(it.category) }
                 .thenBy { it.releaseOrder }
+                .thenBy { it.isCustomSession }
                 .thenByDescending {
                     if (it.category == com.brickemupy.android.model.GameCategory.TAMAGOTCHI ||
                         it.category == com.brickemupy.android.model.GameCategory.DIGIMON
@@ -251,12 +496,20 @@ class GameRepository(private val context: Context) {
         val svgOutputs = root["peripherals"]?.jsonObject
             ?.get("svg_output")?.jsonObject?.keys?.toList() ?: emptyList()
 
-        val (releaseOrder, releaseYear) = GameNameFormatter.releaseInfo(fileName)
+        val (defaultReleaseOrder, defaultReleaseYear) = GameNameFormatter.releaseInfo(fileName)
+        val groupMeta = MODEL_GROUPS[id]
+        val shellDefault = SHELL_DEFAULTS[id]
+        val formattedTitle = GameNameFormatter.formatTitle(fileName)
+        val displayTitle = if (groupMeta != null) {
+            "${groupMeta.groupTitle} • ${groupMeta.primaryVariantLabel}"
+        } else {
+            formattedTitle
+        }
 
         return BrickGameEntry(
             id = id,
             fileName = fileName,
-            displayName = GameNameFormatter.formatTitle(fileName),
+            displayName = displayTitle,
             core = core,
             clockHz = clockHz,
             category = GameNameFormatter.categorize(fileName, isImported),
@@ -272,8 +525,17 @@ class GameRepository(private val context: Context) {
             displayDefaults = displayDefaults,
             svgOutputElements = svgOutputs,
             rawConfigJson = root,
-            releaseOrder = releaseOrder,
-            releaseYear = releaseYear
+            releaseOrder = groupMeta?.releaseOrder ?: defaultReleaseOrder,
+            releaseYear = groupMeta?.releaseYear ?: defaultReleaseYear,
+            baseEntryId = id,
+            modelGroupId = groupMeta?.groupId ?: id,
+            modelGroupTitle = groupMeta?.groupTitle ?: formattedTitle,
+            variantLabel = groupMeta?.primaryVariantLabel,
+            isCustomSession = false,
+            parentRomFallbackId = null,
+            defaultShellName = shellDefault?.label ?: "Default Shell",
+            defaultShellAssetOverride = shellDefault?.overrideAssetPath,
+            colorDeviceKeyOverride = colorDeviceKey
         )
     }
 
@@ -317,19 +579,47 @@ class GameRepository(private val context: Context) {
         )
     }
 
-    suspend fun listShellOptionsForGame(gameId: String): List<DeviceShellOption> = withContext(Dispatchers.IO) {
+    suspend fun listShellOptionsForGame(entry: BrickGameEntry): List<DeviceShellOption> =
+        listShellOptionsForGame(
+            gameId = entry.id,
+            manifestLookupId = entry.baseEntryId,
+            defaultName = entry.defaultShellName,
+            defaultAssetOverride = entry.defaultShellAssetOverride
+        )
+
+    suspend fun listShellOptionsForGame(
+        gameId: String,
+        manifestLookupId: String = gameId,
+        defaultName: String? = null,
+        defaultAssetOverride: String? = null
+    ): List<DeviceShellOption> = withContext(Dispatchers.IO) {
+        val baseId = manifestLookupId.substringBefore("__")
+        val shellSpec = SHELL_DEFAULTS[gameId] ?: SHELL_DEFAULTS[baseId]
+        val resolvedDefaultName = defaultName?.takeIf { it.isNotBlank() && it != "Default Shell" }
+            ?: shellSpec?.label
+            ?: "Default Shell"
+        val resolvedDefaultAsset = defaultAssetOverride ?: shellSpec?.overrideAssetPath
+
         val out = mutableListOf(
-            DeviceShellOption(id = "default", name = "Default Shell", spec = "")
+            DeviceShellOption(id = "default", name = resolvedDefaultName, spec = "")
         )
         runCatching {
             val manifestText = context.assets.open("$bundledAssetsDir/shells/shells_manifest.json")
                 .bufferedReader().use { it.readText() }
             val root = json.parseToJsonElement(manifestText).jsonObject
-            root[gameId]?.jsonArray?.forEach { elem ->
+            val arr = root[gameId]?.jsonArray ?: root[manifestLookupId]?.jsonArray ?: root[baseId]?.jsonArray
+            arr?.forEach { elem ->
                 val obj = elem.jsonObject
                 val sid = obj["id"]?.jsonPrimitive?.content ?: return@forEach
                 val sname = obj["name"]?.jsonPrimitive?.content ?: sid
                 val ap = obj["assetPath"]?.jsonPrimitive?.content ?: return@forEach
+                // Skip duplicates when a new SVG shell has replaced the old default or shares the default's exact name
+                if (resolvedDefaultAsset != null && ap.equals(resolvedDefaultAsset, ignoreCase = true)) {
+                    return@forEach
+                }
+                if (resolvedDefaultName != "Default Shell" && sname.equals(resolvedDefaultName, ignoreCase = true)) {
+                    return@forEach
+                }
                 out.add(DeviceShellOption(id = sid, name = sname, spec = "asset:$ap"))
             }
         }
@@ -372,6 +662,13 @@ class GameRepository(private val context: Context) {
                     }
                 }
             }
+        }
+        val defaultAsset = entry.defaultShellAssetOverride
+            ?: SHELL_DEFAULTS[entry.baseEntryId]?.overrideAssetPath
+        if (!defaultAsset.isNullOrBlank()) {
+            runCatching {
+                context.assets.open("$bundledAssetsDir/$defaultAsset").bufferedReader().use { it.readText() }
+            }.getOrNull()?.let { return it }
         }
         return readTextResource(entry.facePathRaw, safMap)
     }
@@ -429,6 +726,44 @@ class GameRepository(private val context: Context) {
         }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
     }
 
+    private fun resolveRomPathForEntry(
+        entry: BrickGameEntry,
+        prefs: AppPreferencesState,
+        safMap: Map<String, DocumentFile>,
+        colorDeviceKey: String?
+    ): String? {
+        val rawRom = entry.romPathRaw ?: return null
+        val directOverride = prefs.romOverrides[entry.id]
+            ?: entry.parentRomFallbackId?.let { prefs.romOverrides[it] }
+        if (!directOverride.isNullOrBlank()) {
+            val f = File(directOverride)
+            if (f.exists() && f.length() > 0L) return f.absolutePath
+        }
+        val variantAliases = VARIANT_ROM_ALIASES[entry.id]
+        if (variantAliases != null) {
+            // Built-in edition/language sub-variant: only match its own explicit override or edition-specific filename aliases
+            val importedFiles = importedDir.listFiles()
+            for (cand in variantAliases) {
+                importedFiles?.firstOrNull { it.name.equals(cand, ignoreCase = true) }?.let { return it.absolutePath }
+                safMap[cand]?.let { doc ->
+                    val target = File(extractedRomsDir, "saf_${doc.name ?: cand}")
+                    if (!target.exists() || target.length() != doc.length()) {
+                        context.contentResolver.openInputStream(doc.uri)?.use { input -> copyStreamToFile(input, target) }
+                    }
+                    if (target.exists() && target.length() > 0L) return target.absolutePath
+                }
+            }
+            return null
+        }
+        val aliasKeys = colorDeviceKey?.let { COLOR_ROM_ALIASES[it] } ?: emptyList()
+        return resolveBinaryToFilePath(
+            rawPath = rawRom,
+            overridePath = directOverride,
+            safMap = safMap,
+            aliasNames = aliasKeys
+        )
+    }
+
     /**
      * Resolves all ROMs, EEPROM save paths, and parses the SVG faceplate into a ready-to-run session.
      */
@@ -440,24 +775,18 @@ class GameRepository(private val context: Context) {
             ?: throw IllegalStateException("Game configuration is missing")
         val safMap = withContext(Dispatchers.IO) { listSafFiles(prefs.systemFolderUri) }
 
-        // 1. Resolve SVG faceplate text (honoring per-device shell selection!)
+        // 1. Resolve SVG faceplate text (honoring per-device shell selection and updated default shells!)
         val svgText = withContext(Dispatchers.IO) {
             readFaceplateSvg(entry, prefs, safMap)
         } ?: throw IllegalStateException("Faceplate SVG not found: ${entry.facePathRaw}")
 
-        val colorDeviceKey = rawObj["mask_options"]?.jsonObject
-            ?.get("tamaemu_device")?.jsonPrimitive?.content
-        val aliasKeys = colorDeviceKey?.let { COLOR_ROM_ALIASES[it] } ?: emptyList()
+        val colorDeviceKey = entry.colorDeviceKeyOverride
+            ?: rawObj["mask_options"]?.jsonObject?.get("tamaemu_device")?.jsonPrimitive?.content
 
-        // 2. Resolve main ROM & optional sound ROM into real filesystem paths for Python / native C cores
+        // 2. Resolve main ROM & optional sound ROM into real filesystem paths
         val resolvedRomPath = entry.romPathRaw?.let { rawRom ->
             withContext(Dispatchers.IO) {
-                resolveBinaryToFilePath(
-                    rawPath = rawRom,
-                    overridePath = prefs.romOverrides[entry.id],
-                    safMap = safMap,
-                    aliasNames = aliasKeys
-                )
+                resolveRomPathForEntry(entry, prefs, safMap, colorDeviceKey)
             } ?: throw MissingRomException(
                 gameEntry = entry,
                 missingFileName = rawRom.substringAfterLast('/').substringAfterLast('\\')
@@ -468,7 +797,8 @@ class GameRepository(private val context: Context) {
             withContext(Dispatchers.IO) {
                 resolveBinaryToFilePath(
                     rawPath = rawSrom,
-                    overridePath = prefs.soundRomOverrides[entry.id],
+                    overridePath = prefs.soundRomOverrides[entry.id]
+                        ?: entry.parentRomFallbackId?.let { prefs.soundRomOverrides[it] },
                     safMap = safMap
                 )
             }
@@ -585,7 +915,7 @@ class GameRepository(private val context: Context) {
             }
         }
 
-        // Priority 3: SAF System Folder (cached into extractedRomsDir for Python / native C open())
+        // Priority 3: SAF System Folder (cached into extractedRomsDir)
         for (cand in candidateNames) {
             safMap[cand]?.let { doc ->
                 val target = File(extractedRomsDir, "saf_${doc.name ?: cand}")
@@ -621,6 +951,8 @@ class GameRepository(private val context: Context) {
 
     fun eepromFileFor(gameId: String): File = File(savesDir, "${safeId(gameId)}_eeprom.bin")
 
+    fun colorSaveFileFor(gameId: String): File = File(tamaSavesDir, "${safeId(gameId)}.sav")
+
     fun saveStateBytes(gameId: String, bytes: ByteArray) {
         runCatching {
             val f = File(statesDir, "${safeId(gameId)}.state")
@@ -640,6 +972,13 @@ class GameRepository(private val context: Context) {
         }
     }
 
+    fun deleteColorSaveFile(gameId: String) {
+        runCatching {
+            colorSaveFileFor(gameId).delete()
+            eepromFileFor(gameId).delete()
+        }
+    }
+
     fun saveVramSnapshot(gameId: String, vram: ByteArray) {
         runCatching {
             val f = File(vramDir, "${safeId(gameId)}.vram")
@@ -653,8 +992,9 @@ class GameRepository(private val context: Context) {
     }
 
     /**
-     * Packages a complete self-contained ZIP bundle (config, SVG faceplate, ROMs, EEPROM, live CPU state,
-     * and LCD style settings) for streaming over Wear OS ChannelClient to paired watches.
+     * Packages a complete self-contained ZIP bundle (config, SVG faceplate, ROMs, EEPROM / Color NOR save,
+     * Paradise cached device key, live CPU state, and LCD style settings) for streaming over Wear OS
+     * ChannelClient or Wi-Fi Direct to paired watches so BOTH classic AND Color Tamagotchis run standalone!
      */
     suspend fun buildWearSyncBundle(
         entry: BrickGameEntry,
@@ -666,15 +1006,16 @@ class GameRepository(private val context: Context) {
             ?: throw IllegalStateException("Game configuration missing")
         val svgText = readFaceplateSvg(entry, prefs, safMap)
             ?: throw IllegalStateException("SVG faceplate missing")
-        val romPath = entry.romPathRaw?.let {
-            resolveBinaryToFilePath(it, prefs.romOverrides[entry.id], safMap)
-        }
+        val colorDeviceKey = entry.colorDeviceKeyOverride
+            ?: rawObj["mask_options"]?.jsonObject?.get("tamaemu_device")?.jsonPrimitive?.content
+        val romPath = resolveRomPathForEntry(entry, prefs, safMap, colorDeviceKey)
         val sromPath = entry.soundRomPathRaw?.let {
             resolveBinaryToFilePath(it, prefs.soundRomOverrides[entry.id], safMap)
         }
 
         val stateBytes = liveStateBytes ?: loadStateBytes(entry.id)
         val eepromFile = eepromFileFor(entry.id)
+        val colorSaveFile = colorSaveFileFor(entry.id)
 
         val hostIp = com.brickemupy.android.wearsync.NetworkMirrorServer.getLocalIpAddresses().firstOrNull()
         val hostPort = com.brickemupy.android.wearsync.NetworkMirrorServer.currentPort()
@@ -683,6 +1024,9 @@ class GameRepository(private val context: Context) {
             put("fileName", JsonPrimitive(entry.fileName))
             put("displayName", JsonPrimitive(entry.displayName))
             put("core", JsonPrimitive(entry.core))
+            if (!colorDeviceKey.isNullOrBlank()) {
+                put("colorDeviceKey", JsonPrimitive(colorDeviceKey))
+            }
             put("hasRom", JsonPrimitive(romPath != null))
             if (!hostIp.isNullOrBlank()) {
                 put("phoneNetworkHost", JsonPrimitive("$hostIp:$hostPort"))
@@ -691,12 +1035,14 @@ class GameRepository(private val context: Context) {
             put("hasState", JsonPrimitive(stateBytes != null))
             put("hasEeprom", JsonPrimitive(eepromFile.exists()))
             put("fullScreenLcd", JsonPrimitive(prefs.fullScreenLcdMode))
+            put("keepColorDisplayAwake", JsonPrimitive(prefs.keepColorDisplayAwake))
             put("lcdStyleJson", JsonPrimitive(json.encodeToString(prefs.lcdStyleFor(entry.id))))
             put("syncedAtMs", JsonPrimitive(System.currentTimeMillis()))
         }.toString()
 
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->
+            zos.setLevel(1)
             fun addEntry(name: String, data: ByteArray) {
                 zos.putNextEntry(ZipEntry(name))
                 zos.write(data)
@@ -705,21 +1051,32 @@ class GameRepository(private val context: Context) {
             addEntry("manifest.json", manifestJson.toByteArray(Charsets.UTF_8))
             addEntry("game.brick", rawObj.toString().toByteArray(Charsets.UTF_8))
             addEntry("faceplate.svg", svgText.toByteArray(Charsets.UTF_8))
-            if (!entry.isColorTama) {
-                if (romPath != null) {
-                    val rf = File(romPath)
-                    if (rf.exists()) addEntry("rom.bin", rf.readBytes())
+            if (romPath != null) {
+                val rf = File(romPath)
+                if (rf.exists() && rf.length() > 0L) {
+                    addEntry("rom.bin", rf.readBytes())
+                    // Also include cached Paradise device key next to rom.bin so the watch boots instantaneously!
+                    val keyFile = File("${rf.absolutePath}.key")
+                        .takeIf { it.exists() && it.length() > 0L }
+                        ?: rf.parentFile?.let { File(it, "cle-device.txt") }
+                            ?.takeIf { it.exists() && it.length() > 0L }
+                    if (keyFile != null) {
+                        addEntry("rom.bin.key", keyFile.readBytes())
+                    }
                 }
-                if (sromPath != null) {
-                    val sf = File(sromPath)
-                    if (sf.exists()) addEntry("sound.srom", sf.readBytes())
-                }
-                if (stateBytes != null && stateBytes.isNotEmpty()) {
-                    addEntry("state.bin", stateBytes)
-                }
-                if (eepromFile.exists() && eepromFile.length() > 0L) {
-                    addEntry("eeprom.bin", eepromFile.readBytes())
-                }
+            }
+            if (sromPath != null) {
+                val sf = File(sromPath)
+                if (sf.exists() && sf.length() > 0L) addEntry("sound.srom", sf.readBytes())
+            }
+            if (stateBytes != null && stateBytes.isNotEmpty()) {
+                addEntry("state.bin", stateBytes)
+            }
+            if (eepromFile.exists() && eepromFile.length() > 0L) {
+                addEntry("eeprom.bin", eepromFile.readBytes())
+            }
+            if (entry.isColorTama && colorSaveFile.exists() && colorSaveFile.length() > 0L) {
+                addEntry("tama.sav", colorSaveFile.readBytes())
             }
         }
         baos.toByteArray()

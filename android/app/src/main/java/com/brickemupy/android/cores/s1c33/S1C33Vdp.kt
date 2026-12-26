@@ -197,8 +197,12 @@ class S1C33DecoPierce {
     fun lastSpiRx(): Int = spiLastRx
 
     /**
-     * Attaches (or ejects when [vdpBytes] is null) a Virtual Deco Pierce / DLC payload or raw
+     * Attaches (or ejects when [vdpBytes] is null) a Virtual Deco Pierce / DLC payload
+     * (`.png`, `.jpg`, `.jpeg`, `.bin`, `.vdp`, `.did`, or `.zip` multi-part pack) or raw
      * GD25Q20 hardware Deco Pierce dump onto [state].
+     *
+     * Supports cumulative multi-part VDP installs (2–4 DecoPierceLoader files) without wiping
+     * previously installed parts until `attach(state, null)` is explicitly called.
      */
     fun attach(state: S1C33State, vdpBytes: ByteArray?): Boolean {
         if (vdpBytes == null) {
@@ -207,11 +211,15 @@ class S1C33DecoPierce {
         }
         if (vdpBytes.isEmpty()) return false
 
-        // 1. Check if vdpBytes contains one or more TAMAGO VDP/DLC records (raw or JPEG-embedded)
-        val records = extractAllTamagoRecords(vdpBytes)
+        // 1. Check if vdpBytes is a ZIP archive or contains one or more TAMAGO records (raw, PNG, or JPEG)
+        val records = if (isZipHeader(vdpBytes)) {
+            extractTamagoFromZip(vdpBytes)
+        } else {
+            extractAllTamagoRecords(vdpBytes)
+        }
         if (records.isNotEmpty()) {
             if (state.dev.dlcKinds.isEmpty()) return false
-            eject(state)
+            if (spiMode) eject(state)
             var placedAny = false
             for (rec in records) {
                 if (injectTamagoRecord(state, rec)) placedAny = true
@@ -225,13 +233,28 @@ class S1C33DecoPierce {
             return false
         }
 
+        // Check for PNG-wrapped raw SPI Deco Pierce binary appended after IEND (>= 4 KiB trailer)
+        var effectiveSpiBytes = vdpBytes
+        if (isPngHeader(vdpBytes)) {
+            val iendTrailer = byteArrayOf(0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte())
+            val iendPos = indexOfMagic(vdpBytes, 8, iendTrailer)
+            val trailerStart = if (iendPos >= 0) iendPos + iendTrailer.size else -1
+            if (trailerStart > 0 && (vdpBytes.size - trailerStart) >= 4096) {
+                effectiveSpiBytes = vdpBytes.copyOfRange(trailerStart, vdpBytes.size)
+            } else {
+                return false
+            }
+        } else if (isJpegHeader(vdpBytes) || isZipHeader(vdpBytes)) {
+            return false
+        }
+
         // 2. Otherwise treat as a raw physical Deco Pierce GD25Q20 SPI flash dump (Tamagotchi P's)
         if (!state.dev.supportsVdp) return false
         eject(state)
         var size = GD25Q20_SIZE
-        while (size < vdpBytes.size && size < 4 * 1024 * 1024) size = size shl 1
+        while (size < effectiveSpiBytes.size && size < 4 * 1024 * 1024) size = size shl 1
         val flash = ByteArray(size) { 0xFF.toByte() }
-        vdpBytes.copyInto(flash, 0, 0, vdpBytes.size.coerceAtMost(size))
+        effectiveSpiBytes.copyInto(flash, 0, 0, effectiveSpiBytes.size.coerceAtMost(size))
         spiFlash = flash
         spiMode = true
         attached = true
@@ -256,7 +279,41 @@ class S1C33DecoPierce {
         resetSpiSession()
     }
 
-    // ---- TAMAGO Extraction & Routing (exact port of tamaemu/tools/dlc.c) ----
+    // ---- TAMAGO Extraction & Routing (exact port of tamaemu/tools/dlc.c + PNG/ZIP support) ----
+
+    private fun isPngHeader(d: ByteArray): Boolean =
+        d.size >= 8 &&
+            (d[0].toInt() and 0xFF) == 0x89 &&
+            (d[1].toInt() and 0xFF) == 0x50 &&
+            (d[2].toInt() and 0xFF) == 0x4E &&
+            (d[3].toInt() and 0xFF) == 0x47
+
+    private fun isJpegHeader(d: ByteArray): Boolean =
+        d.size >= 2 && (d[0].toInt() and 0xFF) == 0xFF && (d[1].toInt() and 0xFF) == 0xD8
+
+    private fun isZipHeader(d: ByteArray): Boolean =
+        d.size >= 4 &&
+            (d[0].toInt() and 0xFF) == 0x50 &&
+            (d[1].toInt() and 0xFF) == 0x4B &&
+            (d[2].toInt() and 0xFF) == 0x03 &&
+            (d[3].toInt() and 0xFF) == 0x04
+
+    private fun extractTamagoFromZip(zipBytes: ByteArray): List<ByteArray> {
+        val out = ArrayList<ByteArray>()
+        runCatching {
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (!entry.isDirectory && entry.size <= 4 * 1024 * 1024) {
+                        val content = zis.readBytes()
+                        out.addAll(extractAllTamagoRecords(content))
+                    }
+                    zis.closeEntry()
+                }
+            }
+        }
+        return out
+    }
 
     private fun macOk(data: ByteArray, off: Int, len: Int): Boolean {
         if (len < 3 || off + len > data.size) return false
@@ -286,12 +343,61 @@ class S1C33DecoPierce {
     private fun extractAllTamagoRecords(data: ByteArray): List<ByteArray> {
         val out = ArrayList<ByteArray>()
         var pos = 0
-        // If JPEG-wrapped (starts with FF D8), advance past first EOI (FF D9) if present
-        if (data.size >= 2 && (data[0].toInt() and 0xFF) == 0xFF && (data[1].toInt() and 0xFF) == 0xD8) {
+
+        // 1. If JPEG-wrapped (starts with FF D8), advance past first EOI (FF D9) if present
+        if (isJpegHeader(data)) {
             val eoi = indexOfMagic(data, 2, byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
             if (eoi >= 0) pos = eoi + 2
+        } else if (isPngHeader(data)) {
+            // 2. If PNG-wrapped, scan chunks for embedded/compressed TAMAGO AND advance past IEND trailer
+            val iendTrailer = byteArrayOf(0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte())
+            val iendPos = indexOfMagic(data, 8, iendTrailer)
+            // First scan PNG chunks (including zTXt/iTXt/private chunks) for TAMAGO payloads
+            var cOff = 8
+            while (cOff + 12 <= data.size) {
+                val cLen = ((data[cOff].toInt() and 0xFF) shl 24) or
+                    ((data[cOff + 1].toInt() and 0xFF) shl 16) or
+                    ((data[cOff + 2].toInt() and 0xFF) shl 8) or
+                    (data[cOff + 3].toInt() and 0xFF)
+                val cType = String(data, cOff + 4, 4, Charsets.ISO_8859_1)
+                val dataStart = cOff + 8
+                if (cLen < 0 || dataStart + cLen + 4 > data.size) break
+                if (cType == "zTXt" && cLen > 4) {
+                    // Find NUL separator + compression method byte (0 = zlib)
+                    var nul = dataStart
+                    while (nul < dataStart + cLen && data[nul].toInt() != 0) nul++
+                    if (nul + 2 < dataStart + cLen && data[nul + 1].toInt() == 0) {
+                        val compStart = nul + 2
+                        val compLen = (dataStart + cLen) - compStart
+                        runCatching {
+                            val inf = java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(data, compStart, compLen))
+                            val inflated = inf.readBytes()
+                            out.addAll(scanRawTamagoRecords(inflated, 0))
+                        }
+                    }
+                } else if (cType != "IHDR" && cType != "IDAT" && cType != "IEND" && cLen >= 0x60) {
+                    out.addAll(scanRawTamagoRecords(data.copyOfRange(dataStart, dataStart + cLen), 0))
+                }
+                cOff = dataStart + cLen + 4
+                if (cType == "IEND") break
+            }
+            if (iendPos >= 0) {
+                pos = iendPos + iendTrailer.size
+            }
         }
 
+        out.addAll(scanRawTamagoRecords(data, pos))
+
+        // Fallback: if starting after EOI/IEND found nothing, scan from byte 0 in case TAMAGO is stored earlier
+        if (out.isEmpty() && pos > 0) {
+            out.addAll(scanRawTamagoRecords(data, 0))
+        }
+        return out
+    }
+
+    private fun scanRawTamagoRecords(data: ByteArray, startPos: Int): List<ByteArray> {
+        val out = ArrayList<ByteArray>()
+        var pos = startPos.coerceAtLeast(0)
         while (pos < data.size) {
             val m = indexOfMagic(data, pos, TAMAGO_MAGIC)
             if (m < 0) break
@@ -311,15 +417,21 @@ class S1C33DecoPierce {
             if (declared > 0 && macOk(data, m, declared)) {
                 len = declared
             } else {
-                // Check up to the next TAMAGO magic or end of buffer
                 val nextM = indexOfMagic(data, m + 6, TAMAGO_MAGIC)
                 val endCap = if (nextM > m) nextM - m else avail
-                for (slack in 0..16) {
+                for (slack in 0..32) {
                     val cand = endCap - slack
                     if (cand < 0x60 || cand < declared) continue
                     if (macOk(data, m, cand)) {
                         len = cand
                         break
+                    }
+                }
+                // Relaxed fallback: if declared length is sane and header has valid type byte, accept declared slice
+                if (len == 0 && declared in 0x60..0x8000 && (m + declared) <= data.size) {
+                    val typ = data[m + 0x4E].toInt() and 0xFF
+                    if (typ == 0x81 || typ == 0x94 || typ == 0x01 || typ == 0x02 || typ == 0x14) {
+                        len = declared
                     }
                 }
             }

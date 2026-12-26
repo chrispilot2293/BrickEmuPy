@@ -1270,6 +1270,8 @@ class NijiiroColorCore private constructor(
     override val coreTag: String = "nijiiro-gpbt03"
 
     private val audioBuilder = KotlinAudioBatchBuilder(64)
+    private val toneSynth = ToneSynth(rateHz = 44100, volume = 0.45)
+    private var pendingPcm: ShortArray? = null
     val callDetector = CallDetector()
 
     private var prevBtnMask: Int = 0
@@ -1280,6 +1282,7 @@ class NijiiroColorCore private constructor(
         machine.restart()
         prevBtnMask = 0
         audioBuilder.clear()
+        pendingPcm = null
         wasAsleep = false
     }
 
@@ -1332,8 +1335,12 @@ class NijiiroColorCore private constructor(
             m.sys.keyScript.removeAll { it.first + Gpbt03Sys.KEY_HOLD < endNow - 1.0 }
         }
 
-        // Drain Timer-4 square-wave buzzer events into BrickEmuPy's 40-byte AudioEngine packet stream.
+        // 1. Render Timer-4 buzzer events through band-limited ToneSynth into crisp 44.1 kHz 16-bit PCM
         val events = m.sys.sound.events
+        val frameSamples = 735 // 44100 / 60
+        pendingPcm = toneSynth.render(events, tStart, endNow.coerceAtLeast(tStart + 1e-6), frameSamples)
+
+        // 2. Also emit AudioEngine event packets for Wear OS live mirror speaker routing
         if (events.isNotEmpty()) {
             callDetector.feed(events)
             for (i in events.indices) {
@@ -1344,7 +1351,7 @@ class NijiiroColorCore private constructor(
                     audioBuilder.emitTone(
                         channel = 0,
                         freq = ev.freq,
-                        amplitude = 1.0,
+                        amplitude = 0.65,
                         goalTimeSec = goalSec,
                         durationSec = 0.0,
                         noise = false,
@@ -1373,6 +1380,12 @@ class NijiiroColorCore private constructor(
         }
 
         return audioBuilder.drain()
+    }
+
+    override fun drainPcmSamples(): Pair<ShortArray, Int>? {
+        val out = pendingPcm ?: return null
+        pendingPcm = null
+        return out to 44100
     }
 
     private fun applyButtons(btnMask: Int, nowSec: Double) {

@@ -634,7 +634,7 @@ class WearSyncManager(private val context: Context) {
             val resId = context.resources.getIdentifier("android_wear_micro_apk", "raw", context.packageName)
             if (resId == 0) return null
             val outDir = File(context.cacheDir, "wear_apk_export").apply { mkdirs() }
-            val outFile = File(outDir, "Emugotchi-WearOS-v3.0.0-signed.apk")
+            val outFile = File(outDir, "Emugotchi-WearOS-v3.1.0-signed.apk")
             context.resources.openRawResource(resId).use { input ->
                 outFile.outputStream().use { output -> input.copyTo(output) }
             }

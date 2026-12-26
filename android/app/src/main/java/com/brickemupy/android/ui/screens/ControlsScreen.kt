@@ -433,6 +433,15 @@ fun ControlsScreen(
                     )
 
                     SettingToggleRow(
+                        title = "Keep Color Tama Display Awake",
+                        subtitle = "Prevent Color Tamagotchi screens (Plus Color, iD, iD L, P's, 4U/4U+, ON / Meets, Paradise) from turning black after inactivity",
+                        checked = uiState.prefs.keepColorDisplayAwake,
+                        onCheckedChange = { enabled ->
+                            viewModel.setKeepColorDisplayAwake(enabled)
+                        }
+                    )
+
+                    SettingToggleRow(
                         title = "Attention Call Notifications",
                         subtitle = "Send a push notification only when the Tamagotchi Attention icon is illuminated",
                         checked = uiState.prefs.attentionCallNotifications,

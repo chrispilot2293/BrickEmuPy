@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,9 +20,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileOpen
@@ -30,12 +34,14 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -59,6 +66,16 @@ import com.brickemupy.android.model.GameCategory
 import com.brickemupy.android.ui.EmulatorUiState
 import com.brickemupy.android.ui.EmulatorViewModel
 
+private data class TamaModelFamily(
+    val groupId: String,
+    val title: String,
+    val core: String,
+    val releaseOrder: Int,
+    val releaseYear: String,
+    val entries: List<BrickGameEntry>
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     uiState: EmulatorUiState,
@@ -71,6 +88,7 @@ fun LibraryScreen(
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(GameCategory.ALL) }
     var onlyPlayable by remember { mutableStateOf(false) }
+    var newSessionDialogFamily by remember { mutableStateOf<TamaModelFamily?>(null) }
 
     // Tamagotchi & Digimon are expanded by default; all other categories start collapsed!
     val expandedGroups = remember {
@@ -84,6 +102,9 @@ fun LibraryScreen(
         )
     }
 
+    // Per-model Tamagotchi dropdown expand states
+    val expandedTamaModels = remember { mutableStateMapOf<String, Boolean>() }
+
     val filteredGames = remember(uiState.catalog, query, selectedCategory, onlyPlayable) {
         val q = query.trim().lowercase()
         uiState.catalog.filter { g ->
@@ -91,11 +112,31 @@ fun LibraryScreen(
             val playableOk = !onlyPlayable || g.isPlayable
             val queryOk = q.isEmpty() ||
                 g.displayName.lowercase().contains(q) ||
+                g.modelGroupTitle.lowercase().contains(q) ||
+                (g.variantLabel?.lowercase()?.contains(q) == true) ||
                 g.core.lowercase().contains(q) ||
                 g.fileName.lowercase().contains(q) ||
                 g.releaseYear.lowercase().contains(q)
             catOk && playableOk && queryOk
         }
+    }
+
+    fun groupTamaFamilies(entries: List<BrickGameEntry>): List<TamaModelFamily> {
+        val map = LinkedHashMap<String, MutableList<BrickGameEntry>>()
+        for (e in entries) {
+            map.getOrPut(e.modelGroupId) { mutableListOf() }.add(e)
+        }
+        return map.entries.map { (gid, list) ->
+            val first = list.first()
+            TamaModelFamily(
+                groupId = gid,
+                title = first.modelGroupTitle,
+                core = first.core,
+                releaseOrder = list.minOf { it.releaseOrder },
+                releaseYear = first.releaseYear,
+                entries = list
+            )
+        }.sortedBy { it.releaseOrder }
     }
 
     val groupedCategories = remember(filteredGames) {
@@ -128,7 +169,7 @@ fun LibraryScreen(
                     style = MaterialTheme.typography.headlineMedium
                 )
                 Text(
-                    text = "$playableCount ready to play • ${uiState.catalog.size} total handhelds",
+                    text = "$playableCount ready to play • ${uiState.catalog.size} total entries",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -239,7 +280,7 @@ fun LibraryScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
                 singleLine = true,
-                placeholder = { Text("Search Tamagotchi, Digimon, or MCU cores…") },
+                placeholder = { Text("Search Tamagotchi, editions, Digimon, or MCU cores…") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
@@ -278,8 +319,9 @@ fun LibraryScreen(
             groupedCategories.forEach { (category, gamesInGroup) ->
                 val isExpanded = expandedGroups[category] ?: false
                 val readyInGroup = gamesInGroup.count { it.isPlayable }
+                val tamaFamilies = if (category == GameCategory.TAMAGOTCHI) groupTamaFamilies(gamesInGroup) else emptyList()
                 val subtitle = when (category) {
-                    GameCategory.TAMAGOTCHI -> "Ordered by release • $readyInGroup/${gamesInGroup.size} ready"
+                    GameCategory.TAMAGOTCHI -> "Ordered by release • ${tamaFamilies.size} models • $readyInGroup ready"
                     GameCategory.DIGIMON -> "Ordered by release • $readyInGroup/${gamesInGroup.size} ready"
                     else -> "$readyInGroup/${gamesInGroup.size} ready • Tap to ${if (isExpanded) "collapse" else "expand"}"
                 }
@@ -295,16 +337,63 @@ fun LibraryScreen(
                 }
 
                 if (isExpanded) {
-                    items(gamesInGroup, key = { it.id + "_" + it.fileName }) { game ->
-                        val isActive = uiState.activeGame?.id == game.id && !uiState.isStopped
-                        GameLibraryCard(
-                            game = game,
-                            isActive = isActive,
-                            onPlay = { viewModel.loadGame(game) },
-                            onAttachRom = { onPickRomForGame(game, false) }
-                        )
+                    if (category == GameCategory.TAMAGOTCHI) {
+                        items(tamaFamilies, key = { "tama_fam_${it.groupId}" }) { family ->
+                            val activeInFamily = family.entries.any { uiState.activeGame?.id == it.id && !uiState.isStopped }
+                            val isModelExpanded = expandedTamaModels[family.groupId] ?: activeInFamily
+                            TamagotchiModelDropdownCard(
+                                family = family,
+                                activeGameId = if (uiState.isStopped) null else uiState.activeGame?.id,
+                                expanded = isModelExpanded,
+                                onToggleExpand = { expandedTamaModels[family.groupId] = !isModelExpanded },
+                                onPlay = { viewModel.loadGame(it) },
+                                onAttachRom = { onPickRomForGame(it, false) },
+                                onStartNewTama = {
+                                    val builtins = family.entries.filter { !it.isCustomSession }
+                                    if (builtins.size <= 1) {
+                                        viewModel.startNewTamaSession(builtins.firstOrNull() ?: family.entries.first())
+                                    } else {
+                                        newSessionDialogFamily = family
+                                    }
+                                },
+                                onDeleteSession = { viewModel.deleteCustomTamaSession(it) }
+                            )
+                        }
+                    } else {
+                        items(gamesInGroup, key = { it.id + "_" + it.fileName }) { game ->
+                            val isActive = uiState.activeGame?.id == game.id && !uiState.isStopped
+                            GameLibraryCard(
+                                game = game,
+                                isActive = isActive,
+                                onPlay = { viewModel.loadGame(game) },
+                                onAttachRom = { onPickRomForGame(game, false) }
+                            )
+                        }
                     }
                 }
+            }
+        } else if (selectedCategory == GameCategory.TAMAGOTCHI && query.isBlank()) {
+            val tamaFamilies = groupTamaFamilies(filteredGames)
+            items(tamaFamilies, key = { "tama_fam_only_${it.groupId}" }) { family ->
+                val activeInFamily = family.entries.any { uiState.activeGame?.id == it.id && !uiState.isStopped }
+                val isModelExpanded = expandedTamaModels[family.groupId] ?: activeInFamily
+                TamagotchiModelDropdownCard(
+                    family = family,
+                    activeGameId = if (uiState.isStopped) null else uiState.activeGame?.id,
+                    expanded = isModelExpanded,
+                    onToggleExpand = { expandedTamaModels[family.groupId] = !isModelExpanded },
+                    onPlay = { viewModel.loadGame(it) },
+                    onAttachRom = { onPickRomForGame(it, false) },
+                    onStartNewTama = {
+                        val builtins = family.entries.filter { !it.isCustomSession }
+                        if (builtins.size <= 1) {
+                            viewModel.startNewTamaSession(builtins.firstOrNull() ?: family.entries.first())
+                        } else {
+                            newSessionDialogFamily = family
+                        }
+                    },
+                    onDeleteSession = { viewModel.deleteCustomTamaSession(it) }
+                )
             }
         } else {
             // Flat search or category-filtered view
@@ -320,6 +409,339 @@ fun LibraryScreen(
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    // "+ Start New Tama" multi-session creation dialog (choose edition/variant + optional session name)
+    newSessionDialogFamily?.let { family ->
+        val builtins = remember(family) { family.entries.filter { !it.isCustomSession } }
+        var selectedBase by remember(family) {
+            mutableStateOf(builtins.firstOrNull { it.isPlayable } ?: builtins.firstOrNull() ?: family.entries.first())
+        }
+        var customName by remember(family) { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { newSessionDialogFamily = null },
+            title = { Text("Start New ${family.title}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Create an independent co-current session with its own save, shell, and LCD colors.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text("Edition / Language", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        builtins.forEach { variant ->
+                            FilterChip(
+                                selected = selectedBase.id == variant.id,
+                                onClick = { selectedBase = variant },
+                                label = { Text(variant.variantLabel ?: variant.displayName, maxLines = 1) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customName,
+                        onValueChange = { customName = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Session Name (optional)") },
+                        placeholder = { Text("e.g. ${selectedBase.variantLabel ?: "Tama"} #2") }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.startNewTamaSession(selectedBase, customName.ifBlank { null })
+                        expandedTamaModels[family.groupId] = true
+                        newSessionDialogFamily = null
+                    }
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Start New Tama")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { newSessionDialogFamily = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun TamagotchiModelDropdownCard(
+    family: TamaModelFamily,
+    activeGameId: String?,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onPlay: (BrickGameEntry) -> Unit,
+    onAttachRom: (BrickGameEntry) -> Unit,
+    onStartNewTama: () -> Unit,
+    onDeleteSession: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val hasActive = family.entries.any { it.id == activeGameId }
+    val readyCount = family.entries.count { it.isPlayable }
+    val customCount = family.entries.count { it.isCustomSession }
+    val editionCount = family.entries.size - customCount
+
+    ElevatedCard(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (hasActive) cs.secondaryContainer.copy(alpha = 0.55f) else cs.surfaceContainerLow
+        )
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Dropdown Header Row
+            Surface(
+                onClick = onToggleExpand,
+                color = androidx.compose.ui.graphics.Color.Transparent,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = family.title,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (hasActive) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = cs.primary
+                                ) {
+                                    Text(
+                                        text = "PLAYING",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (family.releaseYear.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = cs.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = family.releaseYear,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = cs.surfaceContainerHighest
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Memory,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(12.dp),
+                                        tint = cs.primary
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(text = family.core, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (readyCount > 0) {
+                                    cs.primaryContainer.copy(alpha = 0.72f)
+                                } else {
+                                    cs.tertiaryContainer.copy(alpha = 0.72f)
+                                }
+                            ) {
+                                val summaryText = buildString {
+                                    if (readyCount > 0) append("$readyCount ready") else append("Needs ROM")
+                                    if (editionCount > 1) append(" • $editionCount editions")
+                                    if (customCount > 0) append(" • +$customCount Tama")
+                                }
+                                Text(
+                                    text = summaryText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (readyCount > 0) cs.onPrimaryContainer else cs.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse ${family.title}" else "Expand ${family.title}",
+                        tint = cs.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Expanded Dropdown: Variants, Languages, Co-Current Sessions + "Start New Tama" Button
+            if (expanded) {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    family.entries.forEach { variant ->
+                        val isVariantActive = variant.id == activeGameId
+                        Surface(
+                            onClick = { if (variant.isPlayable) onPlay(variant) else onAttachRom(variant) },
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (isVariantActive) {
+                                cs.primaryContainer.copy(alpha = 0.72f)
+                            } else {
+                                cs.surfaceContainerHigh.copy(alpha = 0.78f)
+                            },
+                            border = if (isVariantActive) BorderStroke(1.5.dp, cs.primary) else null,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = variant.variantLabel ?: variant.displayName,
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = if (isVariantActive) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (variant.isCustomSession) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = cs.tertiaryContainer
+                                            ) {
+                                                Text(
+                                                    text = "Session",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onTertiaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = when {
+                                            isVariantActive -> "Playing now"
+                                            variant.isPlayable -> "Ready • Save isolated"
+                                            else -> "Needs ROM file (.bin)"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (variant.isPlayable) cs.primary else cs.onSurfaceVariant
+                                    )
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (variant.isCustomSession) {
+                                        IconButton(
+                                            onClick = { onDeleteSession(variant.id) },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Delete session",
+                                                tint = cs.error,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                    if (variant.isPlayable) {
+                                        if (variant.romPathRaw != null) {
+                                            IconButton(
+                                                onClick = { onAttachRom(variant) },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.UploadFile,
+                                                    contentDescription = "Change ROM",
+                                                    tint = cs.onSurfaceVariant,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            }
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { onPlay(variant) },
+                                            shape = MaterialTheme.shapes.medium,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("Play", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { onAttachRom(variant) },
+                                            shape = MaterialTheme.shapes.medium,
+                                            border = BorderStroke(1.2.dp, cs.tertiary),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("ROM", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // "+ Start New Tama" button for co-current independent sessions of this model!
+                    FilledTonalButton(
+                        onClick = onStartNewTama,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Start New Tama")
+                    }
+                }
+            }
+        }
     }
 }
 

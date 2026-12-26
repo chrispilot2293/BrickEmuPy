@@ -2,6 +2,7 @@ package com.brickemupy.android.model
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 
 enum class GameCategory(val displayName: String) {
     ALL("All"),
@@ -46,7 +47,16 @@ data class BrickGameEntry(
     val svgOutputElements: List<String> = emptyList(),
     val rawConfigJson: JsonObject? = null,
     val releaseOrder: Int = Int.MAX_VALUE,
-    val releaseYear: String = ""
+    val releaseYear: String = "",
+    val baseEntryId: String = id,
+    val modelGroupId: String = id,
+    val modelGroupTitle: String = displayName,
+    val variantLabel: String? = null,
+    val isCustomSession: Boolean = false,
+    val parentRomFallbackId: String? = null,
+    val defaultShellName: String = "Default Shell",
+    val defaultShellAssetOverride: String? = null,
+    val colorDeviceKeyOverride: String? = null
 ) {
     val isPlayable: Boolean
         get() = romPathRaw == null || hasBundledRom || hasExternalRom
@@ -59,10 +69,31 @@ data class BrickGameEntry(
     val isPsTama: Boolean
         get() = fileName.equals("TamagotchiPs.brick", ignoreCase = true) ||
             id.equals("tamaemu-ps", ignoreCase = true) ||
-            id.equals("c0100006-51c3-4a06-9006-000000000006", ignoreCase = true)
+            id.equals("c0100006-51c3-4a06-9006-000000000006", ignoreCase = true) ||
+            baseEntryId.equals("c0100006-51c3-4a06-9006-000000000006", ignoreCase = true) ||
+            colorDeviceKeyOverride.equals("ps", ignoreCase = true)
 
     val isParadiseTama: Boolean
         get() = core.equals("SONIX_CM3", ignoreCase = true)
+
+    /**
+     * Hardware link protocol family supported by this handheld, or null if the device
+     * has no hardware linking capability (e.g. Tamagotchi P1, P2, Angel, Morino, Umino,
+     * Mothra, Genjintch, Yasashii, Mini, ON/Meets BLE, Brick Games, LCD Games).
+     */
+    val linkProtocolKey: String?
+        get() = when {
+            core.equals("S1C33", ignoreCase = true) -> "S1C33"
+            core.equals("SPLB32", ignoreCase = true) -> "SPLB32"
+            core.equals("SONIX_CM3", ignoreCase = true) -> "SONIX_CM3"
+            rawConfigJson?.get("peripherals")?.let { p ->
+                runCatching { p.jsonObject.containsKey("CON_DGM") }.getOrDefault(false)
+            } == true -> "CON_DGM"
+            else -> null
+        }
+
+    val supportsLinking: Boolean
+        get() = linkProtocolKey != null
 }
 
 object GameNameFormatter {

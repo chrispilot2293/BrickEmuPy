@@ -97,12 +97,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // SAF: Attach a Virtual Deco Pierce (.vdp / .bin) to Tamagotchi P's
+    // SAF: Attach one or more Virtual Deco Pierce files (.png / .jpg / .bin / .vdp / .zip) to Tamagotchi P's
     private val pickVdpLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.onAttachVdpForActiveGame(uri)
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            viewModel.onAttachVdpFilesForActiveGame(uris)
         }
     }
 

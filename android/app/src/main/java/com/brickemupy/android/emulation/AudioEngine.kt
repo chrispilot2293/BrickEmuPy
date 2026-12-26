@@ -281,22 +281,24 @@ class AudioEngine {
     }
 
     private val pcmLock = Any()
-    private val pcmRing = ShortArray(16384)
+    private val pcmRing = ShortArray(32768)
     private var pcmReadPos = 0
     private var pcmWritePos = 0
     private var pcmCount = 0
 
     /**
      * Submits raw 16-bit mono PCM samples (resampling linearly to 44.1 kHz if needed)
-     * for Kotlin color cores such as Tamagotchi Paradise (capybara) and ON/Meets (nijiiro).
+     * for Kotlin color cores (S1C33 TamaEmu, ON/Meets Nijiiro, and Tamagotchi Paradise).
      */
     fun submitPcmSamples(samples: ShortArray, srcSampleRate: Int = SAMPLE_RATE) {
         if (samples.isEmpty() || srcSampleRate <= 0) return
         synchronized(pcmLock) {
             val mask = pcmRing.size - 1
+            // Keep latency tight (< ~180 ms) while allowing burst absorption without dropouts
+            val maxQueued = 8192
             if (srcSampleRate == SAMPLE_RATE) {
                 for (s in samples) {
-                    if (pcmCount >= pcmRing.size) {
+                    if (pcmCount >= maxQueued) {
                         pcmReadPos = (pcmReadPos + 1) and mask
                         pcmCount--
                     }
@@ -313,7 +315,7 @@ class AudioEngine {
                     val next = (idx + 1).coerceAtMost(samples.size - 1)
                     val frac = pos - idx
                     val v = (samples[idx] * (1.0 - frac) + samples[next] * frac).toInt().coerceIn(-32768, 32767).toShort()
-                    if (pcmCount >= pcmRing.size) {
+                    if (pcmCount >= maxQueued) {
                         pcmReadPos = (pcmReadPos + 1) and mask
                         pcmCount--
                     }
@@ -331,7 +333,7 @@ class AudioEngine {
             val mask = pcmRing.size - 1
             val n = min(size, pcmCount)
             for (i in 0 until n) {
-                buffer[i] += pcmRing[pcmReadPos].toDouble() * 0.35
+                buffer[i] += pcmRing[pcmReadPos].toDouble() * 0.55
                 pcmReadPos = (pcmReadPos + 1) and mask
             }
             pcmCount -= n

@@ -64,6 +64,16 @@ class S1C33ColorCore private constructor(
     private val cpu = S1C33Cpu(state, mem)
     private val audioBuilder = KotlinAudioBatchBuilder(64)
 
+    // Cycle-exact 44.1 kHz piezo PCM synthesizer (exact port of tamaemu/src/main.c:1352-1392)
+    private var pcmCycles: Long = 0L
+    private var pcmEvRead: Int = 0
+    private var pcmPhase: Double = 0.0
+    private var pcmFrac: Double = 0.0
+    private var pcmCurOn: Boolean = false
+    private var pcmCurFreq: Double = 0.0
+    private var pcmEnv: Double = 0.0
+    private var pendingPcm: ShortArray? = null
+
     override val panelWidth: Int = S1C33Consts.PANEL_W
     override val panelHeight: Int = S1C33Consts.PANEL_H
     override val coreTag: String = "s1c33-${state.dev.name}"
@@ -71,6 +81,14 @@ class S1C33ColorCore private constructor(
     override fun reset() {
         cpu.reset()
         state.toneEvR = state.toneEvW
+        pcmCycles = state.cycles
+        pcmEvRead = state.toneEvW
+        pcmPhase = 0.0
+        pcmFrac = 0.0
+        pcmCurOn = false
+        pcmCurFreq = 0.0
+        pcmEnv = 0.0
+        pendingPcm = null
         audioBuilder.clear()
     }
 
@@ -85,10 +103,10 @@ class S1C33ColorCore private constructor(
         state.rtcMult = rtcMult.coerceIn(1, 600)
         state.stayAwake = stayAwake
 
-        val mclk = state.activeMclkHz()
-        val frameCycles = (mclk / 60.0).toLong().coerceIn(16_000L, 2_000_000L)
         val startCyc = state.cycles
-        val targetCyc = startCyc + frameCycles
+        val targetEmuSecs = state.emuSecs + (1.0 / 60.0)
+        val maxFrameCycles = (state.activeMclkHz() / 60.0).toLong().coerceIn(512L, 1_500_000L)
+        val maxCyc = startCyc + maxFrameCycles
         val mask = btnMask and 0x07
 
         periph.buttons(mask)
@@ -96,7 +114,7 @@ class S1C33ColorCore private constructor(
         val keepSleepClear = (state.stayAwake || (state.rtcMult > 1 && dev.wakePressLost)) && dev.hasSleepFlag
         val sleepOff = dev.sleepFlag - dev.a0ramBase
 
-        while (state.cycles < targetCyc && !state.stopped) {
+        while (state.emuSecs < targetEmuSecs && state.cycles < maxCyc && !state.stopped) {
             cpu.step()
             if (keepSleepClear) {
                 state.a0ram[sleepOff] = 0
@@ -116,7 +134,11 @@ class S1C33ColorCore private constructor(
 
         state.lcd.render(state.stayAwake, outPixels)
 
-        // Drain cycle-stamped T0 piezo tone events into 40-byte AudioEngine packets
+        // 1. Render cycle-stamped T0 piezo events into crisp, distortion-free 44.1 kHz 16-bit PCM
+        val mclk = state.activeMclkHz().coerceAtLeast(32768.0)
+        pendingPcm = renderPiezoPcm(mclk)
+
+        // 2. Also emit compact square-wave AudioEngine packets for Wear OS live mirror speaker routing
         if (state.toneEvR != state.toneEvW) {
             val pending = state.toneEvW - state.toneEvR
             if (pending > S1C33Consts.TONE_EV_N) {
@@ -135,13 +157,15 @@ class S1C33ColorCore private constructor(
                     0.0
                 }
                 val goalSec = wallRelSec + dt
-                if (evOn) {
+                if (evOn && evFreq in 20.0..20000.0) {
                     audioBuilder.emitTone(
                         channel = 0,
                         freq = evFreq,
-                        amplitude = 0.85,
+                        amplitude = 0.65,
                         goalTimeSec = goalSec,
-                        durationSec = 0.0
+                        durationSec = 0.0,
+                        noise = false,
+                        square = true
                     )
                 } else {
                     audioBuilder.emitStop(channel = 0, goalTimeSec = goalSec)
@@ -149,6 +173,73 @@ class S1C33ColorCore private constructor(
             }
         }
         return audioBuilder.drain()
+    }
+
+    private fun renderPiezoPcm(mclk: Double): ShortArray? {
+        val sampleRate = 44100.0
+        val maxSamples = 2048
+        if (pcmCycles == 0L || (state.cycles - pcmCycles).toDouble() > mclk * 0.25 ||
+            (state.toneEvW - pcmEvRead) > S1C33Consts.TONE_EV_N
+        ) {
+            pcmCycles = state.cycles
+            while (pcmEvRead < state.toneEvW) {
+                val idx = pcmEvRead and (S1C33Consts.TONE_EV_N - 1)
+                pcmCurOn = state.toneEvOn[idx].toInt() != 0
+                pcmCurFreq = state.toneEvFreq[idx].toDouble()
+                pcmEvRead++
+            }
+            return null
+        }
+
+        val buf = ShortArray(maxSamples)
+        var n = 0
+        val rampStep = 1.0 / 64.0 // ~1.45 ms anti-click attack/release envelope
+        while (pcmCycles < state.cycles && n < maxSamples) {
+            var next = state.cycles
+            if (pcmEvRead < state.toneEvW) {
+                val idx = pcmEvRead and (S1C33Consts.TONE_EV_N - 1)
+                val evCyc = state.toneEvCyc[idx]
+                if (evCyc <= pcmCycles) {
+                    pcmCurOn = state.toneEvOn[idx].toInt() != 0
+                    pcmCurFreq = state.toneEvFreq[idx].toDouble()
+                    pcmEvRead++
+                    continue
+                }
+                if (evCyc < next) next = evCyc
+            }
+            val smp = (next - pcmCycles).toDouble() * sampleRate / mclk + pcmFrac
+            var k = smp.toInt()
+            pcmFrac = smp - k
+            if (k > maxSamples - n) {
+                k = maxSamples - n
+                pcmFrac = 0.0
+            }
+            val active = pcmCurOn && pcmCurFreq in 20.0..20000.0
+            val phaseInc = if (active) pcmCurFreq / sampleRate else 0.0
+            for (i in 0 until k) {
+                if (active) {
+                    if (pcmEnv < 1.0) pcmEnv = (pcmEnv + rampStep).coerceAtMost(1.0)
+                    pcmPhase += phaseInc
+                    if (pcmPhase >= 1.0) pcmPhase -= 1.0
+                    val raw = if (pcmPhase < 0.5) 7200.0 else -7200.0
+                    buf[n++] = (raw * pcmEnv).toInt().toShort()
+                } else if (pcmEnv > 0.0) {
+                    pcmEnv = (pcmEnv - rampStep).coerceAtLeast(0.0)
+                    val raw = if (pcmPhase < 0.5) 7200.0 else -7200.0
+                    buf[n++] = (raw * pcmEnv).toInt().toShort()
+                } else {
+                    buf[n++] = 0
+                }
+            }
+            pcmCycles = next
+        }
+        return if (n > 0) buf.copyOf(n) else null
+    }
+
+    override fun drainPcmSamples(): Pair<ShortArray, Int>? {
+        val out = pendingPcm ?: return null
+        pendingPcm = null
+        return out to 44100
     }
 
     override fun syncClock(
@@ -213,6 +304,11 @@ class S1C33ColorCore private constructor(
         val ok = S1C33Save.decodeState(state, stateBytes)
         if (ok) {
             state.toneEvR = state.toneEvW
+            pcmCycles = state.cycles
+            pcmEvRead = state.toneEvW
+            pcmCurOn = false
+            pcmEnv = 0.0
+            pendingPcm = null
             audioBuilder.clear()
         }
         return ok
